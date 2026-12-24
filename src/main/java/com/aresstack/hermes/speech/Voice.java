@@ -22,15 +22,20 @@ public final class Voice implements AutoCloseable {
     private final OnnxSpeechRuntime runtime = new OnnxSpeechRuntime();
     private final LocalVoiceSpeechAdapter adapter;
     private final NeuralVoice neural;
+    private final Pronunciation pronunciation;
 
     /** @param root one folder per voice; @param id Piper voice id such as {@code de_DE-thorsten-high} */
     public Voice(Path root, String id, Downloads downloads) {
-        this(root, id, downloads, null);
+        this(root, id, downloads, null, null);
     }
 
-    /** @param neural the lifelike voice on the graphics card, or null to speak with the Piper voice only */
-    public Voice(Path root, String id, Downloads downloads, NeuralVoice neural) {
+    /**
+     * @param neural        the lifelike voice on the graphics card, or null to speak with the Piper voice only
+     * @param pronunciation words the voice needs spelled differently to say them right, or null for none
+     */
+    public Voice(Path root, String id, Downloads downloads, NeuralVoice neural, Pronunciation pronunciation) {
         this.neural = neural;
+        this.pronunciation = pronunciation;
         this.root = root;
         this.id = id;
         this.downloads = downloads;
@@ -80,7 +85,7 @@ public final class Voice implements AutoCloseable {
 
     /** Speaks the text sentence by sentence and returns when the last sample has been played. */
     public synchronized String speak(String text) throws Exception {
-        List<String> sentences = sentences(text);
+        List<String> sentences = sentences(pronunciation == null ? text : pronunciation.apply(text));
         if (sentences.isEmpty()) throw new IllegalArgumentException("Kein Text zum Sprechen.");
         boolean lifelike = neural != null && neural.ready();
         if (!lifelike && !installed()) {

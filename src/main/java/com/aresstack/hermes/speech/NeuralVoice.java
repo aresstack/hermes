@@ -106,7 +106,10 @@ public final class NeuralVoice implements AutoCloseable {
     }
 
     private byte[] request(String sentence) throws IOException, InterruptedException {
-        String body = "{\"text\":" + json(sentence) + ",\"language\":" + json(language) + "}";
+        Path speaker = reference();
+        String body = "{\"text\":" + json(sentence) + ",\"language\":" + json(language)
+                + ",\"reference\":" + json(speaker == null ? "" : speaker.toString())
+                + ",\"cfg_weight\":" + (speaker == null ? GUIDANCE_OWN_VOICE : GUIDANCE_REFERENCE) + "}";
         HttpResponse<byte[]> response = http.send(HttpRequest.newBuilder(
                         URI.create("http://127.0.0.1:" + port + "/speak"))
                 .timeout(Duration.ofSeconds(120))
@@ -135,9 +138,7 @@ public final class NeuralVoice implements AutoCloseable {
         }
         Path log = home.resolve("chatterbox.log");
         ProcessBuilder builder = new ProcessBuilder(python().toString(), "-u", script.toString(),
-                String.valueOf(port), String.valueOf(ProcessHandle.current().pid()),
-                reference() == null ? "" : reference().toString(),
-                reference() == null ? GUIDANCE_OWN_VOICE : GUIDANCE_REFERENCE)
+                String.valueOf(port), String.valueOf(ProcessHandle.current().pid()))
                 .directory(home.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
         // Models and caches stay inside Hermes' folder.
         builder.environment().put("HF_HOME", home.resolve("huggingface").toString());

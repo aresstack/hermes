@@ -5,6 +5,7 @@ import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
 import com.aresstack.hermes.speech.GpuWhisper;
 import com.aresstack.hermes.speech.NeuralVoice;
+import com.aresstack.hermes.speech.Pronunciation;
 import com.aresstack.hermes.speech.Voice;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServer;
@@ -46,7 +47,8 @@ public final class HermesApplication {
         Downloads downloads = new Downloads();
         NeuralVoice neural = new NeuralVoice(config.home().resolve("tts"), config.language(),
                 config.voiceReference(), downloads);
-        Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural);
+        Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural,
+                new Pronunciation(config.home().resolve("aussprache.txt")));
         neural.warmUp();
         boolean onGraphicsCard = "gpu".equals(config.whisperEngine());
         GpuWhisper gpu = onGraphicsCard
