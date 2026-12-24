@@ -34,12 +34,9 @@ class NeuralVoiceTest {
     }
 
     @Test
-    void speaksWithTheSpeakerOfTheLanguageUnlessAnotherRecordingIsNamed(@TempDir Path home) throws Exception {
-        NeuralVoice standard = new NeuralVoice(home, "de", null, new Downloads());
-        assertEquals(null, standard.reference());
-
-        Files.writeString(home.resolve("reference-de.flac"), "x");
-        assertEquals(home.resolve("reference-de.flac"), standard.reference());
+    void speaksWithItsOwnVoiceUnlessARecordingIsNamed(@TempDir Path home) throws Exception {
+        Files.writeString(home.resolve("reference-de.flac"), "x"); // a leftover must not change the voice
+        assertEquals(null, new NeuralVoice(home, "de", null, new Downloads()).reference());
 
         Path own = home.resolve("meine-stimme.wav");
         assertEquals(own, new NeuralVoice(home, "de", own, new Downloads()).reference());

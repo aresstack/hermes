@@ -23,17 +23,11 @@ import java.util.List;
 public final class NeuralVoice implements AutoCloseable {
     private static final String SCRIPT = "chatterbox_server.py";
     /**
-     * The German speaker of Resemble's own Chatterbox demo. Without a reference in the spoken language the model
-     * speaks with its English default voice, and German then carries a strong American accent.
+     * Chatterbox's cfg_weight: the model's default with its own voice, 0 with a reference recording, which is
+     * Resemble's advice against a foreign accent.
      */
-    private static final String GERMAN_REFERENCE =
-            "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/de_f1.flac";
-
-    /**
-     * Chatterbox's cfg_weight. 0 is Resemble's advice against a foreign accent; the user compared it by ear with
-     * the model's default 0.5 on the same German sentence and preferred it (24.12.2026).
-     */
-    private static final String GUIDANCE = "0.0";
+    private static final String GUIDANCE_OWN_VOICE = "0.5";
+    private static final String GUIDANCE_REFERENCE = "0.0";
 
     private final Path home;
     private final String language;
@@ -47,7 +41,7 @@ public final class NeuralVoice implements AutoCloseable {
 
     /**
      * @param home      {@code ~/.hermes/tts}
-     * @param reference a recording whose voice is to be spoken with, or null for the demo speaker of the language
+     * @param reference a recording whose voice is to be spoken with, or null for the model's own voice
      */
     public NeuralVoice(Path home, String language, Path reference, Downloads downloads) {
         this.home = home;
@@ -56,11 +50,14 @@ public final class NeuralVoice implements AutoCloseable {
         this.downloads = downloads;
     }
 
-    /** The recording the voice is taken from: the configured one, else the demo speaker of the language if there. */
+    /**
+     * The recording the voice is taken from, or null for the model's own voice. The own voice is the default: the
+     * user heard both on 24.12.2026. The own, English voice speaks German with an American accent and says English
+     * words such as "Trader" correctly; a German reference speaks German without accent and reads English words
+     * by German rules. He preferred the first.
+     */
     Path reference() {
-        if (configuredReference != null) return configuredReference;
-        Path standard = home.resolve("reference-" + language + ".flac");
-        return Files.isRegularFile(standard) ? standard : null;
+        return configuredReference;
     }
 
     private Path python() {
@@ -84,11 +81,6 @@ public final class NeuralVoice implements AutoCloseable {
         if (!installed()) return;
         Thread worker = new Thread(() -> {
             try {
-                if (configuredReference == null && "de".equals(language)) {
-                    // If this download fails, the model's own voice speaks, with its accent.
-                    downloads.fetchNow("Sprechprobe Deutsch", List.of(new Downloads.File(
-                            URI.create(GERMAN_REFERENCE), home.resolve("reference-de.flac"))));
-                }
                 start();
             } catch (Exception failed) {
                 problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
@@ -144,7 +136,8 @@ public final class NeuralVoice implements AutoCloseable {
         Path log = home.resolve("chatterbox.log");
         ProcessBuilder builder = new ProcessBuilder(python().toString(), "-u", script.toString(),
                 String.valueOf(port), String.valueOf(ProcessHandle.current().pid()),
-                reference() == null ? "" : reference().toString(), GUIDANCE)
+                reference() == null ? "" : reference().toString(),
+                reference() == null ? GUIDANCE_OWN_VOICE : GUIDANCE_REFERENCE)
                 .directory(home.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
         // Models and caches stay inside Hermes' folder.
         builder.environment().put("HF_HOME", home.resolve("huggingface").toString());
