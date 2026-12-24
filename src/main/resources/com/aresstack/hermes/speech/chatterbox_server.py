@@ -5,7 +5,8 @@ Started by Hermes with the Python of ~/.hermes/tts. Listens on loopback only and
     POST /speak   {"text": "...", "language": "de"}   ->  16-bit mono WAV
     GET  /        ->  {"status": "ready", "sample_rate": ...}
 
-Arguments: port, the process id of Hermes, optionally a reference recording whose voice is to be spoken with.
+Arguments: port, the process id of Hermes, optionally a reference recording whose voice is to be spoken with,
+optionally the guidance weight (cfg_weight).
 The server ends itself when Hermes is gone, however Hermes ended, so the model never stays in graphics memory
 without anyone using it.
 """
@@ -25,6 +26,8 @@ from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 PORT = int(sys.argv[1])
 PARENT = int(sys.argv[2])
 REFERENCE = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+# 0 is what Resemble recommends against a foreign accent; the model's own default is 0.5.
+CFG_WEIGHT = float(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] else 0.0
 
 
 def end_with_parent():
@@ -41,7 +44,7 @@ MODEL = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
 
 
 def synthesize(text, language):
-    arguments = {"language_id": language}
+    arguments = {"language_id": language, "cfg_weight": CFG_WEIGHT}
     if REFERENCE:
         arguments["audio_prompt_path"] = REFERENCE
     with torch.inference_mode():

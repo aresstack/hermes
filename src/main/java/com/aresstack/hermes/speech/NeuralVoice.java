@@ -29,6 +29,12 @@ public final class NeuralVoice implements AutoCloseable {
     private static final String GERMAN_REFERENCE =
             "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/de_f1.flac";
 
+    /**
+     * Chatterbox's cfg_weight. 0 is Resemble's advice against a foreign accent; the user compared it by ear with
+     * the model's default 0.5 on the same German sentence and preferred it (24.12.2026).
+     */
+    private static final String GUIDANCE = "0.0";
+
     private final Path home;
     private final String language;
     private final Path configuredReference;
@@ -138,7 +144,7 @@ public final class NeuralVoice implements AutoCloseable {
         Path log = home.resolve("chatterbox.log");
         ProcessBuilder builder = new ProcessBuilder(python().toString(), "-u", script.toString(),
                 String.valueOf(port), String.valueOf(ProcessHandle.current().pid()),
-                reference() == null ? "" : reference().toString())
+                reference() == null ? "" : reference().toString(), GUIDANCE)
                 .directory(home.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
         // Models and caches stay inside Hermes' folder.
         builder.environment().put("HF_HOME", home.resolve("huggingface").toString());
