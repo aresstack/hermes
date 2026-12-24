@@ -68,7 +68,14 @@ public final class HermesApplication {
         ear.install();
         if (gpu != null) gpu.install();
 
-        RunningServer running = serve(config, new HermesTools(new Desktop(), voice, ear, downloads).specifications());
+        HermesTools tools = new HermesTools(new Desktop(), voice, ear, downloads);
+        // Ear and voice for programs on this computer: speak text that is still being written, and listen.
+        LocalDoor.Listener listener = (max, wait, pause, cue) -> {
+            Ear.Heard heard = ear.listen(max, wait, pause, cue);
+            return new LocalDoor.Heard(heard.text(), heard.note());
+        };
+        RunningServer running = serve(config, tools.specifications(),
+                token -> new LocalDoor(voice::speak, listener, tools::describe, token));
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("hermes-shutdown").unstarted(() -> {
             running.close();
             voice.close();
@@ -95,6 +102,15 @@ public final class HermesApplication {
 
     /** Publishes the tools over Streamable HTTP on the configured loopback port (0 picks a free one). */
     public static RunningServer serve(HermesConfig config, List<SyncToolSpecification> tools) throws Exception {
+        return serve(config, tools, null);
+    }
+
+    /**
+     * @param localDoor builds the door for programs on this computer from its token, or null for none; the token
+     *                  and the door's address are written into Hermes's home once the port is known
+     */
+    public static RunningServer serve(HermesConfig config, List<SyncToolSpecification> tools,
+                                      java.util.function.Function<String, LocalDoor> localDoor) throws Exception {
         HttpServletStreamableServerTransportProvider transport =
                 HttpServletStreamableServerTransportProvider.builder().mcpEndpoint("/").build();
         McpSyncServer mcp = McpServer.sync(transport)
@@ -116,8 +132,18 @@ public final class HermesApplication {
         context.addServlet(new ServletHolder(new ProtectedResourceServlet(config)),
                 "/.well-known/oauth-protected-resource");
         server.setHandler(context);
+        String token = null;
+        if (localDoor != null) {
+            // The token exists before the server answers; its file is written with the port, right after start.
+            byte[] random = new byte[32];
+            new java.security.SecureRandom().nextBytes(random);
+            token = java.util.HexFormat.of().formatHex(random);
+            context.addServlet(new ServletHolder(localDoor.apply(token)), "/local/*");
+        }
         server.start();
-        return new RunningServer(server, mcp, ((ServerConnector) server.getConnectors()[0]).getLocalPort());
+        int port = ((ServerConnector) server.getConnectors()[0]).getLocalPort();
+        if (token != null) LocalDoor.announce(config.home(), config.host(), port, token);
+        return new RunningServer(server, mcp, port);
     }
 
     static final class ProtectedResourceServlet extends HttpServlet {
