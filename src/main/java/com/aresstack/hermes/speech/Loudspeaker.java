@@ -56,27 +56,47 @@ final class Loudspeaker {
         }
     }
 
+    /** The average level speech is raised to: about -12 dB below full scale, as loud as speech on the radio. */
+    static final double TARGET_LEVEL = 0.25;
+
     /**
-     * The same 16-bit WAV with its loudest sample raised to nine tenths of full scale. The Piper voices come out
-     * of the model well below that (the user: "viel zu leise"), and how loud differs from sentence to sentence.
-     * Quiet passages are raised at most tenfold, so a sentence of near silence does not become noise.
+     * The same 16-bit WAV made as loud as it can be without distorting. The Piper voices come out of the model far
+     * below full scale (the user: "viel zu leise"), and raising only the loudest sample to the limit changes little,
+     * because a few short peaks stand far above the rest of the speech. So the average level is raised to
+     * {@link #TARGET_LEVEL} and the peaks that would then exceed full scale are rounded off softly instead of cut:
+     * above full scale there is nothing a sound card could play, a hard cut there is what makes speech rattle.
+     * Near silence is raised at most twentyfold, so it does not become noise.
      */
     static byte[] loud(byte[] wav) {
-        if (wav.length <= 46) return wav;
-        int peak = 1;
-        for (int i = 44; i + 1 < wav.length; i += 2) {
-            peak = Math.max(peak, Math.abs((short) ((wav[i] & 0xff) | (wav[i + 1] << 8))));
+        int samples = (wav.length - 44) / 2;
+        if (samples <= 0) return wav;
+        double energy = 0;
+        for (int i = 0; i < samples; i++) {
+            double value = sample(wav, i) / 32768.0;
+            energy += value * value;
         }
-        double gain = Math.min(10.0, 0.9 * Short.MAX_VALUE / peak);
+        double level = Math.sqrt(energy / samples);
+        if (level <= 0) return wav;
+        double gain = Math.min(20.0, TARGET_LEVEL / level);
         if (gain <= 1.05) return wav;
         byte[] result = wav.clone();
-        for (int i = 44; i + 1 < result.length; i += 2) {
-            int value = (int) Math.round((short) ((wav[i] & 0xff) | (wav[i + 1] << 8)) * gain);
-            value = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
-            result[i] = (byte) value;
-            result[i + 1] = (byte) (value >> 8);
+        for (int i = 0; i < samples; i++) {
+            int value = (int) Math.round(soft(sample(wav, i) / 32768.0 * gain) * 32767);
+            result[44 + 2 * i] = (byte) value;
+            result[45 + 2 * i] = (byte) (value >> 8);
         }
         return result;
+    }
+
+    /** Unchanged up to half of full scale, then bent so that it approaches full scale without ever reaching it. */
+    static double soft(double value) {
+        double size = Math.abs(value);
+        if (size <= 0.5) return value;
+        return Math.signum(value) * (0.5 + 0.5 * Math.tanh((size - 0.5) / 0.5));
+    }
+
+    private static short sample(byte[] wav, int index) {
+        return (short) ((wav[44 + 2 * index] & 0xff) | (wav[45 + 2 * index] << 8));
     }
 
     /** A short tone that tells the user the microphone is open now. */

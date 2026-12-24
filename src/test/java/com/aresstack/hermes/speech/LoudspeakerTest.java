@@ -38,19 +38,53 @@ class LoudspeakerTest {
         return (short) ((wav[44 + 2 * index] & 0xff) | (wav[45 + 2 * index] << 8));
     }
 
-    @Test
-    void raisesAQuietVoiceToNineTenthsOfFullScale() {
-        byte[] loud = Loudspeaker.loud(wavOf((short) 0, (short) 5000, (short) -10000, (short) 2500));
+    private static double level(byte[] wav) {
+        double energy = 0;
+        int samples = (wav.length - 44) / 2;
+        for (int i = 0; i < samples; i++) energy += Math.pow(sample(wav, i) / 32768.0, 2);
+        return Math.sqrt(energy / samples);
+    }
 
-        assertEquals(0, sample(loud, 0));
-        assertEquals(-29490, sample(loud, 2), 2);
-        assertEquals(14745, sample(loud, 1), 2);
-        assertEquals(7373, sample(loud, 3), 2);
+    /** Speech-like: mostly quiet, a few short peaks eight times as high. */
+    private static byte[] quietSpeech() {
+        short[] samples = new short[4000];
+        for (int i = 0; i < samples.length; i++) {
+            double wave = Math.sin(i * 0.3) * 800;
+            samples[i] = (short) (i % 200 < 4 ? wave * 8 : wave);
+        }
+        return wavOf(samples);
+    }
+
+    @Test
+    void raisesAQuietVoiceToTheLevelOfSpeechOnTheRadio() {
+        byte[] quiet = quietSpeech();
+
+        byte[] loud = Loudspeaker.loud(quiet);
+
+        assertTrue(level(quiet) < 0.03, "before " + level(quiet));
+        // A little below the target, because the rounded peaks give some of the level back.
+        assertTrue(level(loud) > 0.18 && level(loud) <= Loudspeaker.TARGET_LEVEL, "after " + level(loud));
+    }
+
+    @Test
+    void roundsPeaksOffInsteadOfCuttingThem() {
+        byte[] loud = Loudspeaker.loud(quietSpeech());
+
+        int highest = 0;
+        for (int i = 0; i < 4000; i++) highest = Math.max(highest, Math.abs(sample(loud, i)));
+        assertTrue(highest > 30000, "peaks are near full scale: " + highest);
+        assertTrue(highest < 32767, "and never at it: " + highest);
+        assertEquals(0.25, Loudspeaker.soft(0.25), 1e-9);
+        assertEquals(-0.5, Loudspeaker.soft(-0.5), 1e-9);
+        assertTrue(Loudspeaker.soft(3.0) < 1.0 && Loudspeaker.soft(3.0) > 0.99);
+        assertTrue(Loudspeaker.soft(0.9) > Loudspeaker.soft(0.8));
     }
 
     @Test
     void leavesAVoiceThatIsLoudEnoughUntouched() {
-        byte[] wav = wavOf((short) 100, (short) 30000, (short) -200);
+        short[] samples = new short[1000];
+        for (int i = 0; i < samples.length; i++) samples[i] = (short) (Math.sin(i * 0.3) * 14000);
+        byte[] wav = wavOf(samples);
 
         assertSame(wav, Loudspeaker.loud(wav));
     }
@@ -59,8 +93,8 @@ class LoudspeakerTest {
     void doesNotTurnNearSilenceIntoNoise() {
         byte[] loud = Loudspeaker.loud(wavOf((short) 20, (short) -30));
 
-        assertEquals(200, sample(loud, 0));
-        assertEquals(-300, sample(loud, 1));
+        assertEquals(400, sample(loud, 0));
+        assertEquals(-600, sample(loud, 1));
     }
 
     @Test
