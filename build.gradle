@@ -30,7 +30,9 @@ dependencies {
     // Windows: list and capture top-level windows.
     implementation 'net.java.dev.jna:jna-platform:5.15.0'
     // Speech output: Piper voices on ONNX Runtime (sources taken over from enterprise-ai-client).
-    implementation 'com.microsoft.onnxruntime:onnxruntime:1.30.0'
+    // 1.17.x on purpose: from 1.18 on ONNX Runtime needs msvcp140.dll 14.40+, but a JDK 21 loads its own older
+    // copy first (14.31 in Zulu 21.0.1 and 21.0.5), and creating the ONNX environment then crashes the JVM.
+    implementation 'com.microsoft.onnxruntime:onnxruntime:1.17.3'
     implementation 'com.google.code.gson:gson:2.10.1'
     // Speech input: Whisper on DirectML, as in Space Harvester.
     implementation 'com.aresstack:directml-inference:0.3.2'
