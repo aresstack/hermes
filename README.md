@@ -62,7 +62,8 @@ Add a site with a managed application, as for Argos:
 | Health path | `/health` |
 
 Optional: `VOICE` (Piper voice id), `WHISPER_MODEL` (`tiny` … `large-v3-turbo`, `large-v3`), `LANGUAGE` (default
-`de`), `HERMES_HOME` (default `~/.hermes`).
+`de`), `MICROPHONE` (part of a microphone's name; default is the Windows default device, `status` lists the names),
+`HERMES_HOME` (default `~/.hermes`).
 
 Hermes must run in your own desktop session (the webserver you start yourself does that): a Windows service account
 has no desktop to photograph, no microphone and no loudspeakers.

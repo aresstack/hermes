@@ -12,9 +12,11 @@ import java.util.Map;
  * @param voice        Piper voice id, e.g. {@code de_DE-thorsten-high}
  * @param whisperModel Whisper model id, e.g. {@code large-v3-turbo}
  * @param language     language Whisper is told to expect, e.g. {@code de}
+ * @param microphone   part of the name of the microphone to use; null for the Windows default
  */
 public record HermesConfig(String host, int port, String publicOrigin, String centralOauthIssuer, String securityMode,
-                           String requiredScope, Path home, String voice, String whisperModel, String language) {
+                           String requiredScope, Path home, String voice, String whisperModel, String language,
+                           String microphone) {
 
     public static HermesConfig fromEnvironment() {
         return from(System.getenv(), Path.of(System.getProperty("user.home")));
@@ -59,7 +61,8 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
                 home == null ? userHome.resolve(".hermes") : Path.of(home),
                 setting(environment, "VOICE", "de_DE-thorsten-high"),
                 setting(environment, "WHISPER_MODEL", "large-v3-turbo"),
-                setting(environment, "LANGUAGE", "de"));
+                setting(environment, "LANGUAGE", "de"),
+                setting(environment, "MICROPHONE", null));
     }
 
     private static String setting(Map<String, String> environment, String name, String fallback) {

@@ -45,7 +45,7 @@ public final class HermesApplication {
         Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads);
         Ear ear = new Ear(config.home().resolve("models"),
                 Path.of(System.getProperty("user.home"), ".space-harvester", "models"),
-                config.whisperModel(), config.language(), downloads);
+                config.whisperModel(), config.language(), downloads, config.microphone());
         // Both are fetched once, in the background; the tools say how far they are until then.
         voice.install();
         ear.install();

@@ -99,6 +99,7 @@ final class HermesTools {
         String pending = downloads.describe();
         return "Stimme: " + voice.id() + (voice.installed() ? ", bereit" : ", noch nicht auf dem Rechner")
                 + "\nSpracherkennung: " + ear.describe()
+                + "\nMikrofon: " + ear.microphone() + " (vorhanden: " + String.join("; ", Ear.microphones()) + ")"
                 + (pending.isEmpty() ? "" : "\nDownloads:\n" + pending);
     }
 

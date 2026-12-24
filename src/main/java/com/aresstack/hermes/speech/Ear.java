@@ -9,6 +9,7 @@ import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.DataLine;
 import javax.sound.sampled.LineUnavailableException;
+import javax.sound.sampled.Mixer;
 import javax.sound.sampled.TargetDataLine;
 import java.io.IOException;
 import java.net.URI;
@@ -39,6 +40,7 @@ public final class Ear {
     private final String wanted;
     private final String language;
     private final Downloads downloads;
+    private final String microphone;
     private WhisperTranscriber transcriber;
     private Path loaded;
     private AskAiWhisperPipeline pipeline;
@@ -47,13 +49,16 @@ public final class Ear {
      * @param models      Hermes' own models, one folder {@code whisper-<id>} each
      * @param otherModels models another program already fetched (Space Harvester); used until the wanted one is there
      * @param wanted      Whisper model id such as {@code large-v3-turbo}
+     * @param microphone  part of the name of the microphone to use; null or blank for the Windows default
      */
-    public Ear(Path models, Path otherModels, String wanted, String language, Downloads downloads) {
+    public Ear(Path models, Path otherModels, String wanted, String language, Downloads downloads,
+               String microphone) {
         this.models = models;
         this.otherModels = otherModels;
         this.wanted = wanted;
         this.language = language;
         this.downloads = downloads;
+        this.microphone = microphone == null || microphone.isBlank() ? null : microphone.strip();
     }
 
     String label() {
@@ -108,6 +113,11 @@ public final class Ear {
         return best;
     }
 
+    /** The microphone listening will open, for the status tool. */
+    public String microphone() {
+        return microphone == null ? "Windows-Standardgerät" : "„" + microphone + "“";
+    }
+
     /** Which model listening uses right now, for the status tool. */
     public String describe() {
         try {
@@ -130,13 +140,19 @@ public final class Ear {
     public synchronized Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue)
             throws Exception {
         Path model = model(); // fail before opening the microphone when nothing could be recognised anyway
+        Mixer.Info device = device(microphone);
         if (cue) Voice.cue();
         SpeechGate gate = new SpeechGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
-        float[] audio = record(gate);
+        float[] audio = record(gate, device);
         double seconds = audio.length / (double) RATE;
         String name = model.getFileName().toString();
         if (!gate.started()) {
-            return new Heard("", seconds, name, "Niemand hat gesprochen.");
+            // Say what the microphone delivered: a muted or wrong microphone looks exactly like a silent user.
+            return new Heard("", seconds, name, String.format(Locale.GERMANY,
+                    "Niemand hat gesprochen. Mikrofon: %s; lautester Moment %.4f, als Sprache zählt erst über %.4f. "
+                            + "Vorhandene Mikrofone: %s.",
+                    device == null ? "Windows-Standardgerät" : device.getName(), gate.loudest(), gate.threshold(),
+                    String.join("; ", microphones())));
         }
         if (transcriber == null || !model.equals(loaded)) {
             transcriber = new WhisperTranscriber(model);
@@ -152,13 +168,46 @@ public final class Ear {
         return new Heard(text, seconds, name, note);
     }
 
-    private static float[] record(SpeechGate gate) throws LineUnavailableException {
+    /** The names of the microphones Windows offers, without opening one. */
+    public static List<String> microphones() {
+        List<String> names = new ArrayList<>();
+        DataLine.Info wanted = new DataLine.Info(TargetDataLine.class, new AudioFormat(RATE, 16, 1, true, false));
+        for (Mixer.Info mixer : AudioSystem.getMixerInfo()) {
+            try {
+                if (AudioSystem.getMixer(mixer).isLineSupported(wanted)) names.add(mixer.getName());
+            } catch (RuntimeException unusable) {
+                // A device that cannot even be asked is not offered.
+            }
+        }
+        return names;
+    }
+
+    /** The microphone whose name contains {@code wanted}; null for the Windows default. */
+    static Mixer.Info device(String wanted) throws LineUnavailableException {
+        if (wanted == null) return null;
+        String needle = wanted.toLowerCase(Locale.ROOT);
+        DataLine.Info line = new DataLine.Info(TargetDataLine.class, new AudioFormat(RATE, 16, 1, true, false));
+        for (Mixer.Info mixer : AudioSystem.getMixerInfo()) {
+            if (mixer.getName().toLowerCase(Locale.ROOT).contains(needle)
+                    && AudioSystem.getMixer(mixer).isLineSupported(line)) {
+                return mixer;
+            }
+        }
+        throw new LineUnavailableException("Kein Mikrofon heißt „" + wanted + "“. Vorhanden: "
+                + String.join("; ", microphones()));
+    }
+
+    private static float[] record(SpeechGate gate, Mixer.Info device) throws LineUnavailableException {
         LineUnavailableException last = null;
         for (float rate : CAPTURE_RATES) {
             AudioFormat format = new AudioFormat(rate, 16, 1, true, false);
             DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
-            if (!AudioSystem.isLineSupported(info)) continue;
-            try (TargetDataLine line = (TargetDataLine) AudioSystem.getLine(info)) {
+            if (device == null ? !AudioSystem.isLineSupported(info)
+                    : !AudioSystem.getMixer(device).isLineSupported(info)) {
+                continue;
+            }
+            try (TargetDataLine line = (TargetDataLine) (device == null ? AudioSystem.getLine(info)
+                    : AudioSystem.getMixer(device).getLine(info))) {
                 line.open(format);
                 line.start();
                 int frameSamples = Math.round(rate / 50); // 20 ms

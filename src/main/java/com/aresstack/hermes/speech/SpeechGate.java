@@ -18,6 +18,7 @@ final class SpeechGate {
     private boolean started;
     private int elapsed;
     private int silent;
+    private double loudest;
 
     SpeechGate(int pauseMillis, int waitMillis, int maxMillis) {
         this.pauseMillis = pauseMillis;
@@ -34,6 +35,7 @@ final class SpeechGate {
             frames++;
             threshold = Math.max(0.008, Math.min(0.05, floorSum / frames * 4));
         }
+        loudest = Math.max(loudest, level);
         boolean loud = level > threshold;
         recentLoud = ((recentLoud << 1) | (loud ? 1 : 0)) & 0x3F;
         if (!started && Integer.bitCount(recentLoud) >= 4) started = true;
@@ -48,5 +50,14 @@ final class SpeechGate {
 
     boolean started() {
         return started;
+    }
+
+    /** The loudest frame so far and the level a frame had to exceed: why nothing counted as speech. */
+    double loudest() {
+        return loudest;
+    }
+
+    double threshold() {
+        return threshold;
     }
 }

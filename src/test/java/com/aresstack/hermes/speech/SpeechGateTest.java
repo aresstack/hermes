@@ -45,6 +45,8 @@ class SpeechGateTest {
 
         assertEquals(SpeechGate.Verdict.SILENT, feed(gate, QUIET, 3200));
         assertFalse(gate.started());
+        assertEquals(QUIET, gate.loudest(), 1e-9);
+        assertTrue(gate.threshold() > gate.loudest());
     }
 
     @Test
