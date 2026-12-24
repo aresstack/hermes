@@ -5,7 +5,8 @@
 #   tools\install-chatterbox.ps1            install or repair
 #   tools\install-chatterbox.ps1 -Check     only report what is there
 param([switch] $Check)
-$ErrorActionPreference = 'Stop'
+# Not 'Stop': uv reports its progress on stderr, which Windows PowerShell would take for a failure.
+$ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $tts = Join-Path $env:USERPROFILE '.hermes\tts'
 $uvDir = Join-Path $tts 'uv'
@@ -15,6 +16,8 @@ $python = Join-Path $venv 'Scripts\python.exe'
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $tts 'python'
 $env:UV_CACHE_DIR = Join-Path $tts 'uv-cache'
 $env:HF_HOME = Join-Path $tts 'huggingface'
+# Hermes' own Python, not one that happens to be installed (the Microsoft Store one changes with its updates).
+$env:UV_PYTHON_PREFERENCE = 'only-managed'
 
 # The pinned uv build: astral-sh/uv 0.14.0 of 17.12.2026, checked against the release's SHA-256.
 $uvUrl = 'https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip'
@@ -33,6 +36,7 @@ New-Item -ItemType Directory -Force -Path $uvDir | Out-Null
 if (-not (Test-Path $uv)) {
     $zip = Join-Path $uvDir 'uv.zip'
     & curl.exe -L --fail --silent --show-error -o $zip $uvUrl
+    if ($LASTEXITCODE -ne 0) { throw "downloading uv failed with exit code $LASTEXITCODE" }
     $sum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
     if ($sum -ne $uvSha) { Remove-Item $zip; throw "uv: checksum does not match the release ($sum)" }
     Expand-Archive -Path $zip -DestinationPath $uvDir -Force
@@ -40,7 +44,10 @@ if (-not (Test-Path $uv)) {
 }
 "uv $(& $uv --version)"
 
-if (-not (Test-Path $python)) { & $uv venv --python 3.12 $venv }
+if (-not (Test-Path $python)) {
+    & $uv venv --clear --python 3.12 $venv
+    if ($LASTEXITCODE -ne 0) { throw "creating the Python environment failed with exit code $LASTEXITCODE" }
+}
 
 # chatterbox-tts 0.1.7 pins torch 2.6.0 for Python below 3.14; that build has no kernels for RTX 50 cards.
 $overrides = Join-Path $tts 'overrides.txt'
