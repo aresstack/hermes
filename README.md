@@ -20,8 +20,17 @@ Speech runs on the machine itself: nothing you say and nothing Hermes says is se
   [enterprise-ai-client](https://github.com/aresstack/enterprise-ai-client) (sources under
   `com.aresstack.enterpriseai.speech`, taken over unchanged). Default `de_DE-thorsten-high`.
 - **Recognition:** Whisper on DirectML through
-  [win-directml-java](https://github.com/aresstack/win-directml-java), as in Space Harvester. Default
-  `large-v3-turbo`.
+  [win-directml-java](https://github.com/aresstack/win-directml-java), as in Space Harvester. Default `small`.
+
+  | Model (`WHISPER_MODEL`) | Download | Answer after a 3 s sentence¹ |
+  | --- | --- | --- |
+  | `tiny` | 150 MB | 5–9 s, many wrong words |
+  | `small` (default) | 925 MB | 5–7 s |
+  | `large-v3-turbo` | 1.5 GB | about 40 s |
+
+  ¹ Measured once on one machine (Ryzen 9 3900X, 24.12.2026), including the 1 s pause that ends the answer. The
+  sentence came from the Piper voice over the sound card's loopback input, so the wording errors seen there say
+  little about a human speaker; the times do carry over.
 
 Both models are fetched once from Hugging Face on first start (`rhasspy/piper-voices`, `openai/whisper-<id>`) into
 `~/.hermes`. Until the Whisper model is there, Hermes uses a model Space Harvester already installed

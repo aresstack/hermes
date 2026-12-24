@@ -10,7 +10,7 @@ import java.util.Map;
  *
  * @param home         models, voices and nothing else; default {@code ~/.hermes}
  * @param voice        Piper voice id, e.g. {@code de_DE-thorsten-high}
- * @param whisperModel Whisper model id, e.g. {@code large-v3-turbo}
+ * @param whisperModel Whisper model id, e.g. {@code small} or {@code large-v3-turbo}
  * @param language     language Whisper is told to expect, e.g. {@code de}
  * @param microphone   part of the name of the microphone to use; null for the Windows default
  */
@@ -60,7 +60,9 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
         return new HermesConfig(host, port, publicOrigin, issuer, securityMode, scope,
                 home == null ? userHome.resolve(".hermes") : Path.of(home),
                 setting(environment, "VOICE", "de_DE-thorsten-high"),
-                setting(environment, "WHISPER_MODEL", "large-v3-turbo"),
+                // small, not the largest: measured on the development machine (24.12.2026), a three-second sentence
+                // took about 5 s with small and about 40 s with large-v3-turbo. A conversation needs the former.
+                setting(environment, "WHISPER_MODEL", "small"),
                 setting(environment, "LANGUAGE", "de"),
                 setting(environment, "MICROPHONE", null));
     }

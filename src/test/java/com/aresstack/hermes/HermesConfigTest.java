@@ -19,7 +19,7 @@ class HermesConfigTest {
         assertEquals(18099, config.port());
         assertEquals(HOME.resolve(".hermes"), config.home());
         assertEquals("de_DE-thorsten-high", config.voice());
-        assertEquals("large-v3-turbo", config.whisperModel());
+        assertEquals("small", config.whisperModel());
         assertEquals("de", config.language());
         assertEquals("hermes", config.requiredScope());
     }
