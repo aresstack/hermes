@@ -3,11 +3,6 @@ package com.aresstack.hermes.speech;
 import com.aresstack.enterpriseai.speech.local.LocalVoiceSpeechAdapter;
 import com.aresstack.enterpriseai.speech.onnx.OnnxSpeechRuntime;
 
-import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.AudioInputStream;
-import javax.sound.sampled.AudioSystem;
-import javax.sound.sampled.SourceDataLine;
-import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -81,7 +76,7 @@ public final class Voice implements AutoCloseable {
         if (sentences.isEmpty()) throw new IllegalArgumentException("Kein Text zum Sprechen.");
         long started = System.nanoTime();
         for (String sentence : sentences) {
-            play(adapter.synthesize(id, null, sentence).wav());
+            Loudspeaker.play(adapter.synthesize(id, null, sentence).wav());
         }
         return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s", sentences.size(),
                 sentences.size() == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9);
@@ -102,40 +97,6 @@ public final class Voice implements AutoCloseable {
             if (!sentence.isEmpty()) sentences.add(sentence);
         }
         return sentences;
-    }
-
-    static void play(byte[] wav) throws Exception {
-        try (AudioInputStream audio = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wav))) {
-            AudioFormat format = audio.getFormat();
-            try (SourceDataLine line = AudioSystem.getSourceDataLine(format)) {
-                line.open(format);
-                line.start();
-                byte[] buffer = new byte[8192];
-                for (int read; (read = audio.read(buffer)) > 0; ) line.write(buffer, 0, read);
-                line.drain();
-            }
-        }
-    }
-
-    /** A short tone that tells the user the microphone is open now. */
-    static void cue() {
-        int rate = 22050, samples = rate / 7;
-        byte[] pcm = new byte[samples * 2];
-        for (int i = 0; i < samples; i++) {
-            double fade = Math.min(1.0, Math.min(i, samples - i) / (rate * 0.01));
-            short value = (short) (Math.sin(2 * Math.PI * 880 * i / rate) * 6000 * fade);
-            pcm[2 * i] = (byte) value;
-            pcm[2 * i + 1] = (byte) (value >> 8);
-        }
-        AudioFormat format = new AudioFormat(rate, 16, 1, true, false);
-        try (SourceDataLine line = AudioSystem.getSourceDataLine(format)) {
-            line.open(format);
-            line.start();
-            line.write(pcm, 0, pcm.length);
-            line.drain();
-        } catch (Exception noLoudspeaker) {
-            // Listening works without the tone.
-        }
     }
 
     @Override

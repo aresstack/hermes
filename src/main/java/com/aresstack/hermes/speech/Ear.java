@@ -158,7 +158,7 @@ public final class Ear {
         boolean onGraphicsCard = gpu != null && gpu.ready();
         Path model = onGraphicsCard ? null : model();
         Mixer.Info device = device(microphone);
-        if (cue) Voice.cue();
+        if (cue) Loudspeaker.cue();
         SpeechGate gate = new SpeechGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
         float[] audio = record(gate, device);
         double seconds = audio.length / (double) RATE;
