@@ -113,6 +113,7 @@ public final class Voice implements AutoCloseable {
                 } catch (java.util.concurrent.ExecutionException failed) {
                     throw failed.getCause() instanceof Exception cause ? cause : failed;
                 }
+                if (i == 0 && lifelike) Thread.sleep(headStart(sentences));
                 if (i + 1 < sentences.size()) {
                     String following = sentences.get(i + 1);
                     next = ahead.submit(() -> wav(following, stillLifelike, note));
@@ -125,6 +126,22 @@ public final class Voice implements AutoCloseable {
         return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s%s", sentences.size(),
                 sentences.size() == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note[0]);
     }
+
+    /**
+     * How long to hold the first sentence back so that the following ones are ready when their turn comes. The
+     * lifelike voice computes more slowly than it speaks (measured: about 1.35 s per second of speech), so
+     * starting at once leaves a gap before every further sentence, and the user heard that as chopped speech.
+     * Waiting a little longer once, before the first word, lets the rest follow without gaps.
+     */
+    static long headStart(List<String> sentences) {
+        double following = 0;
+        for (int i = 1; i < sentences.size(); i++) following += sentences.get(i).length() * SECONDS_PER_CHARACTER;
+        return Math.round(following * (COMPUTE_PER_SECOND_OF_SPEECH - 1) * 1000);
+    }
+
+    /** German speech of this voice: about 15 characters per second. */
+    static final double SECONDS_PER_CHARACTER = 0.065;
+    static final double COMPUTE_PER_SECOND_OF_SPEECH = 1.35;
 
     private byte[] wav(String sentence, boolean[] lifelike, String[] note) throws Exception {
         if (lifelike[0]) {

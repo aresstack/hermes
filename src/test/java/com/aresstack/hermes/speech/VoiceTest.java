@@ -33,6 +33,19 @@ class VoiceTest {
     }
 
     @Test
+    void aSingleSentenceStartsAtOnce() {
+        assertEquals(0, Voice.headStart(List.of("Der Build ist durch.")));
+    }
+
+    @Test
+    void holdsTheFirstSentenceBackSoTheOthersFollowWithoutGaps() {
+        // 100 characters still to come: 6.5 s of speech, 8.8 s of computing, so 2.3 s have to be made up first.
+        long wait = Voice.headStart(List.of("Guten Morgen.", "x".repeat(60), "y".repeat(40)));
+
+        assertEquals(2275, wait);
+    }
+
+    @Test
     void cutsAnEndlessSentenceAtAWord() {
         List<String> pieces = Voice.sentences("wort ".repeat(200));
 
