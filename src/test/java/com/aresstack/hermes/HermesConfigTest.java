@@ -19,6 +19,7 @@ class HermesConfigTest {
         assertEquals(18099, config.port());
         assertEquals(HOME.resolve(".hermes"), config.home());
         assertEquals("de_DE-thorsten-high", config.voice());
+        assertEquals("piper", config.voiceEngine());
         assertEquals("gpu", config.whisperEngine());
         assertEquals("large-v3", config.whisperModel());
         assertEquals("de", config.language());

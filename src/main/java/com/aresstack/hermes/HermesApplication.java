@@ -5,6 +5,7 @@ import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
 import com.aresstack.hermes.speech.GpuWhisper;
 import com.aresstack.hermes.speech.NeuralVoice;
+import com.aresstack.hermes.speech.PiperProgram;
 import com.aresstack.hermes.speech.Pronunciation;
 import com.aresstack.hermes.speech.Voice;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,11 +46,16 @@ public final class HermesApplication {
         HermesConfig config = HermesConfig.fromEnvironment();
         Files.createDirectories(config.home());
         Downloads downloads = new Downloads();
+        boolean lifelike = "chatterbox".equals(config.voiceEngine());
         NeuralVoice neural = new NeuralVoice(config.home().resolve("tts"), config.language(),
                 config.voiceReference(), downloads);
+        PiperProgram piper = new PiperProgram(config.home(), config.home().resolve("voices")
+                .resolve(config.voice()).resolve(config.voice() + ".onnx"), downloads);
         Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural,
-                new Pronunciation(config.home().resolve("aussprache.txt")));
-        neural.warmUp();
+                new Pronunciation(config.home().resolve("aussprache.txt")), piper, lifelike);
+        piper.install();
+        // The lifelike voice takes four gigabytes of graphics memory; load it only where it is asked for.
+        if (lifelike) neural.warmUp();
         boolean onGraphicsCard = "gpu".equals(config.whisperEngine());
         GpuWhisper gpu = onGraphicsCard
                 ? new GpuWhisper(config.home(), config.whisperModel(), config.language(), downloads) : null;

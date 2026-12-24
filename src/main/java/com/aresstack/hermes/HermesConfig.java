@@ -10,6 +10,8 @@ import java.util.Map;
  *
  * @param home         models, voices and nothing else; default {@code ~/.hermes}
  * @param voice        Piper voice id, e.g. {@code de_DE-thorsten-high}; speaks when the lifelike voice cannot
+ * @param voiceEngine  {@code piper}: answers at once, for a live conversation; {@code chatterbox}: lifelike, but
+ *                     it starts speaking seconds later
  * @param voiceReference a recording whose voice the lifelike voice takes over, or null for its own voice
  * @param whisperEngine {@code gpu}: whisper.cpp on the NVIDIA graphics card; {@code java}: on the processor only
  * @param whisperModel Whisper model id for that engine, e.g. {@code large-v3}
@@ -17,7 +19,8 @@ import java.util.Map;
  * @param microphone   part of the name of the microphone to use; null for the Windows default
  */
 public record HermesConfig(String host, int port, String publicOrigin, String centralOauthIssuer, String securityMode,
-                           String requiredScope, Path home, String voice, Path voiceReference,
+                           String requiredScope, Path home, String voice, String voiceEngine,
+                           Path voiceReference,
                            String whisperEngine, String whisperModel,
                            String language,
                            String microphone) {
@@ -69,9 +72,14 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
         }
         String home = setting(environment, "HERMES_HOME", null);
         String reference = setting(environment, "VOICE_REFERENCE", null);
+        String voiceEngine = setting(environment, "VOICE_ENGINE", "piper").toLowerCase(Locale.ROOT);
+        if (!"piper".equals(voiceEngine) && !"chatterbox".equals(voiceEngine)) {
+            throw new IllegalArgumentException("VOICE_ENGINE must be 'piper' or 'chatterbox'.");
+        }
         return new HermesConfig(host, port, publicOrigin, issuer, securityMode, scope,
                 home == null ? userHome.resolve(".hermes") : Path.of(home),
                 setting(environment, "VOICE", "de_DE-thorsten-high"),
+                voiceEngine,
                 reference == null ? null : Path.of(reference),
                 engine,
                 // The largest model where the graphics card computes (about a second per answer on a current

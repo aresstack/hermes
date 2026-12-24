@@ -23,6 +23,8 @@ public final class Voice implements AutoCloseable {
     private final LocalVoiceSpeechAdapter adapter;
     private final NeuralVoice neural;
     private final Pronunciation pronunciation;
+    private final PiperProgram piper;
+    private final boolean preferLifelike;
 
     /** @param root one folder per voice; @param id Piper voice id such as {@code de_DE-thorsten-high} */
     public Voice(Path root, String id, Downloads downloads) {
@@ -34,8 +36,19 @@ public final class Voice implements AutoCloseable {
      * @param pronunciation words the voice needs spelled differently to say them right, or null for none
      */
     public Voice(Path root, String id, Downloads downloads, NeuralVoice neural, Pronunciation pronunciation) {
+        this(root, id, downloads, neural, pronunciation, null, neural != null);
+    }
+
+    /**
+     * @param piper          Piper's own program for this voice: fast enough for a live conversation; or null
+     * @param preferLifelike speak with the lifelike voice when it is ready, although it answers seconds later
+     */
+    public Voice(Path root, String id, Downloads downloads, NeuralVoice neural, Pronunciation pronunciation,
+                 PiperProgram piper, boolean preferLifelike) {
         this.neural = neural;
         this.pronunciation = pronunciation;
+        this.piper = piper;
+        this.preferLifelike = preferLifelike;
         this.root = root;
         this.id = id;
         this.downloads = downloads;
@@ -78,16 +91,18 @@ public final class Voice implements AutoCloseable {
 
     /** Which voice speaks right now, for the status tool. */
     public String describe() {
-        String piper = id + (installed() ? ", bereit" : ", noch nicht auf dem Rechner");
-        if (neural == null || !neural.installed()) return piper;
-        return neural.describe() + (neural.ready() ? "" : "; bis dahin " + piper);
+        String fast = id + (!installed() ? ", noch nicht auf dem Rechner"
+                : piper != null && piper.installed() ? " mit Piper, bereit"
+                : ", bereit (eingebaute Aussprache, weil Piper noch fehlt)");
+        if (!preferLifelike || neural == null || !neural.installed()) return fast;
+        return neural.describe() + (neural.ready() ? "" : "; bis dahin " + fast);
     }
 
     /** Speaks the text sentence by sentence and returns when the last sample has been played. */
     public synchronized String speak(String text) throws Exception {
         List<String> sentences = sentences(pronunciation == null ? text : pronunciation.apply(text));
         if (sentences.isEmpty()) throw new IllegalArgumentException("Kein Text zum Sprechen.");
-        boolean lifelike = neural != null && neural.ready();
+        boolean lifelike = preferLifelike && neural != null && neural.ready();
         if (!lifelike && !installed()) {
             install();
             String state = downloads.describe(label());
@@ -154,6 +169,13 @@ public final class Voice implements AutoCloseable {
                 if (!installed()) throw failed;
             }
         }
+        if (piper != null && piper.installed()) {
+            try {
+                return piper.synthesize(sentence);
+            } catch (java.io.IOException failed) {
+                note[0] = " Piper ist ausgefallen (" + failed.getMessage() + "), weiter mit der eingebauten Aussprache.";
+            }
+        }
         return adapter.synthesize(id, null, sentence).wav();
     }
 
@@ -177,6 +199,7 @@ public final class Voice implements AutoCloseable {
     @Override
     public void close() {
         if (neural != null) neural.close();
+        if (piper != null) piper.close();
         runtime.close();
     }
 }
