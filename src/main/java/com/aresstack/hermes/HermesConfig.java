@@ -9,14 +9,16 @@ import java.util.Map;
  * the AresStack webserver configures all three services alike.
  *
  * @param home         models, voices and nothing else; default {@code ~/.hermes}
- * @param voice        Piper voice id, e.g. {@code de_DE-thorsten-high}
+ * @param voice        Piper voice id, e.g. {@code de_DE-thorsten-high}; speaks when the lifelike voice cannot
+ * @param voiceReference a recording whose voice the lifelike voice takes over, or null for its own voice
  * @param whisperEngine {@code gpu}: whisper.cpp on the NVIDIA graphics card; {@code java}: on the processor only
  * @param whisperModel Whisper model id for that engine, e.g. {@code large-v3}
  * @param language     language Whisper is told to expect, e.g. {@code de}
  * @param microphone   part of the name of the microphone to use; null for the Windows default
  */
 public record HermesConfig(String host, int port, String publicOrigin, String centralOauthIssuer, String securityMode,
-                           String requiredScope, Path home, String voice, String whisperEngine, String whisperModel,
+                           String requiredScope, Path home, String voice, Path voiceReference,
+                           String whisperEngine, String whisperModel,
                            String language,
                            String microphone) {
 
@@ -66,9 +68,11 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
             throw new IllegalArgumentException("WHISPER_ENGINE must be 'gpu' or 'java'.");
         }
         String home = setting(environment, "HERMES_HOME", null);
+        String reference = setting(environment, "VOICE_REFERENCE", null);
         return new HermesConfig(host, port, publicOrigin, issuer, securityMode, scope,
                 home == null ? userHome.resolve(".hermes") : Path.of(home),
                 setting(environment, "VOICE", "de_DE-thorsten-high"),
+                reference == null ? null : Path.of(reference),
                 engine,
                 // The largest model where the graphics card computes (about a second per answer on a current
                 // card); small on the processor, where a three-second sentence took about 5 s with small and about

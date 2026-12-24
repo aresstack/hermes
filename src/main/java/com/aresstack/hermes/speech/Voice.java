@@ -21,9 +21,16 @@ public final class Voice implements AutoCloseable {
     private final Downloads downloads;
     private final OnnxSpeechRuntime runtime = new OnnxSpeechRuntime();
     private final LocalVoiceSpeechAdapter adapter;
+    private final NeuralVoice neural;
 
     /** @param root one folder per voice; @param id Piper voice id such as {@code de_DE-thorsten-high} */
     public Voice(Path root, String id, Downloads downloads) {
+        this(root, id, downloads, null);
+    }
+
+    /** @param neural the lifelike voice on the graphics card, or null to speak with the Piper voice only */
+    public Voice(Path root, String id, Downloads downloads, NeuralVoice neural) {
+        this.neural = neural;
         this.root = root;
         this.id = id;
         this.downloads = downloads;
@@ -64,22 +71,43 @@ public final class Voice implements AutoCloseable {
         return files;
     }
 
+    /** Which voice speaks right now, for the status tool. */
+    public String describe() {
+        String piper = id + (installed() ? ", bereit" : ", noch nicht auf dem Rechner");
+        if (neural == null || !neural.installed()) return piper;
+        return neural.describe() + (neural.ready() ? "" : "; bis dahin " + piper);
+    }
+
     /** Speaks the text sentence by sentence and returns when the last sample has been played. */
     public synchronized String speak(String text) throws Exception {
-        if (!installed()) {
+        List<String> sentences = sentences(text);
+        if (sentences.isEmpty()) throw new IllegalArgumentException("Kein Text zum Sprechen.");
+        boolean lifelike = neural != null && neural.ready();
+        if (!lifelike && !installed()) {
             install();
             String state = downloads.describe(label());
             throw new IllegalStateException("Die Stimme " + id + " ist noch nicht auf dem Rechner"
                     + (state == null ? "." : ": " + state + "."));
         }
-        List<String> sentences = sentences(text);
-        if (sentences.isEmpty()) throw new IllegalArgumentException("Kein Text zum Sprechen.");
         long started = System.nanoTime();
+        String note = "";
         for (String sentence : sentences) {
-            Loudspeaker.play(Loudspeaker.loud(adapter.synthesize(id, null, sentence).wav()));
+            byte[] wav = null;
+            if (lifelike) {
+                try {
+                    wav = neural.synthesize(sentence);
+                } catch (java.io.IOException failed) {
+                    // Finish what is being said with the built-in voice rather than fall silent.
+                    lifelike = false;
+                    note = " Chatterbox ist ausgefallen (" + failed.getMessage() + "), weiter mit " + id + ".";
+                    if (!installed()) throw failed;
+                }
+            }
+            if (wav == null) wav = adapter.synthesize(id, null, sentence).wav();
+            Loudspeaker.play(Loudspeaker.loud(wav));
         }
-        return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s", sentences.size(),
-                sentences.size() == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9);
+        return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s%s", sentences.size(),
+                sentences.size() == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note);
     }
 
     /** Short pieces keep the wait before the first sound small and stay inside the voice's token limit. */
@@ -101,6 +129,7 @@ public final class Voice implements AutoCloseable {
 
     @Override
     public void close() {
+        if (neural != null) neural.close();
         runtime.close();
     }
 }

@@ -4,6 +4,7 @@ import com.aresstack.hermes.desktop.Desktop;
 import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
 import com.aresstack.hermes.speech.GpuWhisper;
+import com.aresstack.hermes.speech.NeuralVoice;
 import com.aresstack.hermes.speech.Voice;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServer;
@@ -43,7 +44,10 @@ public final class HermesApplication {
         HermesConfig config = HermesConfig.fromEnvironment();
         Files.createDirectories(config.home());
         Downloads downloads = new Downloads();
-        Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads);
+        NeuralVoice neural = new NeuralVoice(config.home().resolve("tts"), config.language(),
+                config.voiceReference());
+        Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural);
+        neural.warmUp();
         boolean onGraphicsCard = "gpu".equals(config.whisperEngine());
         GpuWhisper gpu = onGraphicsCard
                 ? new GpuWhisper(config.home(), config.whisperModel(), config.language(), downloads) : null;
