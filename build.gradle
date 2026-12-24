@@ -1,0 +1,66 @@
+plugins {
+    id 'java'
+    id 'application'
+    id 'org.springframework.boot' version '3.5.7'
+}
+
+group = 'com.aresstack'
+version = providers.gradleProperty('releaseVersion').orElse('0.1.0-SNAPSHOT').get()
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+// The DirectML Whisper library is built with Java 21 preview features (foreign memory, vector API).
+// Compiling against it and running it both need these switches; see README "Start".
+def previewSwitches = ['--enable-preview', '--add-modules=jdk.incubator.vector']
+
+dependencies {
+    // Same server stack as Argos: official MCP SDK over Jetty, central OAuth through anauthentia.
+    implementation 'io.modelcontextprotocol.sdk:mcp:0.18.4'
+    implementation 'com.aresstack:anauthentia-jwt:0.1.0'
+    implementation 'org.eclipse.jetty:jetty-server:12.0.16'
+    implementation 'org.eclipse.jetty.ee10:jetty-ee10-servlet:12.0.16'
+    implementation 'org.slf4j:slf4j-simple:2.0.16'
+    // Windows: list and capture top-level windows.
+    implementation 'net.java.dev.jna:jna-platform:5.15.0'
+    // Speech output: Piper voices on ONNX Runtime (sources taken over from enterprise-ai-client).
+    implementation 'com.microsoft.onnxruntime:onnxruntime:1.30.0'
+    implementation 'com.google.code.gson:gson:2.10.1'
+    // Speech input: Whisper on DirectML, as in Space Harvester.
+    implementation 'com.aresstack:directml-inference:0.3.2'
+    implementation 'com.aresstack:directml-whisper-audio:0.3.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.1'
+}
+
+application {
+    mainClass = 'com.aresstack.hermes.HermesApplication'
+    applicationDefaultJvmArgs = previewSwitches + ['--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += previewSwitches + ['-Xlint:-preview']
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    jvmArgs previewSwitches + ['--enable-native-access=ALL-UNNAMED']
+}
+
+// The managed webserver starts one executable JAR (services/hermes/application.jar).
+tasks.named('bootJar') {
+    archiveFileName = 'hermes.jar'
+    mainClass = application.mainClass.get()
+    layered { enabled = false }
+}
+
+tasks.named('jar') {
+    enabled = false
+}

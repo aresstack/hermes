@@ -1,0 +1,227 @@
+package com.aresstack.hermes.speech;
+
+import com.aresstack.windirectml.inference.whisper.WhisperAudioSource;
+import com.aresstack.windirectml.inference.whisper.WhisperDecodingOptions;
+import com.aresstack.windirectml.inference.whisper.WhisperTranscriber;
+import com.aresstack.windirectml.whisper.audio.AskAiWhisperPipeline;
+
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.DataLine;
+import javax.sound.sampled.LineUnavailableException;
+import javax.sound.sampled.TargetDataLine;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Listens on the user's microphone until they have finished speaking and turns the recording into text with Whisper
+ * on the local graphics card (DirectML, as in Space Harvester). Nothing leaves the machine. The microphone is open
+ * only during a call of {@link #listen}.
+ */
+public final class Ear {
+    /** @param text what was said, empty when nobody spoke; @param note anything the caller should know besides */
+    public record Heard(String text, double seconds, String model, String note) {
+    }
+
+    static final int RATE = 16000;
+    private static final String[] FILES = {"config.json", "model.safetensors", "tokenizer.json", "vocab.json"};
+    private static final float[] CAPTURE_RATES = {16000f, 48000f, 44100f};
+
+    private final Path models;
+    private final Path otherModels;
+    private final String wanted;
+    private final String language;
+    private final Downloads downloads;
+    private WhisperTranscriber transcriber;
+    private Path loaded;
+    private AskAiWhisperPipeline pipeline;
+
+    /**
+     * @param models      Hermes' own models, one folder {@code whisper-<id>} each
+     * @param otherModels models another program already fetched (Space Harvester); used until the wanted one is there
+     * @param wanted      Whisper model id such as {@code large-v3-turbo}
+     */
+    public Ear(Path models, Path otherModels, String wanted, String language, Downloads downloads) {
+        this.models = models;
+        this.otherModels = otherModels;
+        this.wanted = wanted;
+        this.language = language;
+        this.downloads = downloads;
+    }
+
+    String label() {
+        return "Whisper " + wanted;
+    }
+
+    public boolean installed() {
+        return complete(models.resolve("whisper-" + wanted));
+    }
+
+    /** Fetches the wanted model from {@code openai/whisper-<id>} on Hugging Face if it is not there yet. */
+    public void install() {
+        List<Downloads.File> files = new ArrayList<>();
+        for (String file : FILES) {
+            files.add(new Downloads.File(
+                    URI.create("https://huggingface.co/openai/whisper-" + wanted + "/resolve/main/" + file),
+                    models.resolve("whisper-" + wanted).resolve(file)));
+        }
+        downloads.start(label(), files);
+    }
+
+    static boolean complete(Path directory) {
+        for (String file : FILES) if (!Files.isRegularFile(directory.resolve(file))) return false;
+        return true;
+    }
+
+    /** The wanted model, or the largest other complete one while the wanted one is still on its way. */
+    Path model() throws IOException {
+        Path own = models.resolve("whisper-" + wanted);
+        if (complete(own)) return own;
+        install();
+        Path best = null;
+        long bestSize = -1;
+        for (Path root : new Path[]{models, otherModels}) {
+            if (root == null || !Files.isDirectory(root)) continue;
+            try (DirectoryStream<Path> folders = Files.newDirectoryStream(root, "whisper*")) {
+                for (Path folder : folders) {
+                    if (!complete(folder)) continue;
+                    long size = Files.size(folder.resolve("model.safetensors"));
+                    if (size > bestSize) {
+                        best = folder;
+                        bestSize = size;
+                    }
+                }
+            }
+        }
+        if (best == null) {
+            String state = downloads.describe(label());
+            throw new IllegalStateException("Noch kein Whisper-Modell auf dem Rechner"
+                    + (state == null ? "." : "; " + label() + ": " + state + "."));
+        }
+        return best;
+    }
+
+    /** Which model listening uses right now, for the status tool. */
+    public String describe() {
+        try {
+            Path model = model();
+            String name = model.getFileName().toString();
+            if (installed()) return name;
+            String state = downloads.describe(label());
+            return name + " als Ersatz, bis " + wanted + " da ist" + (state == null ? "" : " (" + state + ")");
+        } catch (IOException | RuntimeException unavailable) {
+            return unavailable.getMessage();
+        }
+    }
+
+    /**
+     * @param maxSeconds  longest recording
+     * @param waitSeconds how long to wait for the first word
+     * @param pauseMillis silence that ends the answer
+     * @param cue         play a short tone when the microphone opens
+     */
+    public synchronized Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue)
+            throws Exception {
+        Path model = model(); // fail before opening the microphone when nothing could be recognised anyway
+        if (cue) Voice.cue();
+        SpeechGate gate = new SpeechGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
+        float[] audio = record(gate);
+        double seconds = audio.length / (double) RATE;
+        String name = model.getFileName().toString();
+        if (!gate.started()) {
+            return new Heard("", seconds, name, "Niemand hat gesprochen.");
+        }
+        if (transcriber == null || !model.equals(loaded)) {
+            transcriber = new WhisperTranscriber(model);
+            loaded = model;
+        }
+        if (pipeline == null) {
+            pipeline = new AskAiWhisperPipeline(AskAiWhisperPipeline.defaultSpeechProfile(),
+                    WhisperDecodingOptions.defaults().withLanguage(language));
+        }
+        String text = pipeline.transcribe(new Samples(audio), transcriber, part -> { }).getText().strip();
+        String note = installed() ? "" : "Erkannt mit dem Ersatzmodell " + name + "; " + label() + ": "
+                + downloads.describe(label()) + ".";
+        return new Heard(text, seconds, name, note);
+    }
+
+    private static float[] record(SpeechGate gate) throws LineUnavailableException {
+        LineUnavailableException last = null;
+        for (float rate : CAPTURE_RATES) {
+            AudioFormat format = new AudioFormat(rate, 16, 1, true, false);
+            DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
+            if (!AudioSystem.isLineSupported(info)) continue;
+            try (TargetDataLine line = (TargetDataLine) AudioSystem.getLine(info)) {
+                line.open(format);
+                line.start();
+                int frameSamples = Math.round(rate / 50); // 20 ms
+                byte[] frame = new byte[frameSamples * 2];
+                float[] samples = new float[frameSamples * 50 * 10];
+                int count = 0;
+                SpeechGate.Verdict verdict = SpeechGate.Verdict.CONTINUE;
+                while (verdict == SpeechGate.Verdict.CONTINUE) {
+                    int read = 0;
+                    while (read < frame.length) {
+                        int got = line.read(frame, read, frame.length - read);
+                        if (got <= 0) break;
+                        read += got;
+                    }
+                    if (read < frame.length) break;
+                    if (count + frameSamples > samples.length) samples = Arrays.copyOf(samples, samples.length * 2);
+                    double energy = 0;
+                    for (int i = 0; i < frameSamples; i++) {
+                        float value = (short) ((frame[2 * i] & 0xff) | (frame[2 * i + 1] << 8)) / 32768f;
+                        samples[count++] = value;
+                        energy += value * value;
+                    }
+                    verdict = gate.accept(Math.sqrt(energy / frameSamples), 20);
+                }
+                line.stop();
+                return resample(Arrays.copyOf(samples, count), rate);
+            } catch (LineUnavailableException | IllegalArgumentException | SecurityException unavailable) {
+                last = unavailable instanceof LineUnavailableException known ? known
+                        : new LineUnavailableException(unavailable.getMessage());
+            }
+        }
+        throw last != null ? last : new LineUnavailableException("Kein Mikrofon gefunden.");
+    }
+
+    /** Whisper expects 16 kHz; a microphone that only delivers another rate is averaged down to it. */
+    static float[] resample(float[] samples, float rate) {
+        if (Math.abs(rate - RATE) < 1f) return samples;
+        double step = rate / RATE;
+        float[] result = new float[(int) (samples.length / step)];
+        for (int i = 0; i < result.length; i++) {
+            int from = (int) (i * step), to = Math.min(samples.length, Math.max(from + 1, (int) ((i + 1) * step)));
+            float sum = 0;
+            for (int j = from; j < to; j++) sum += samples[j];
+            result[i] = sum / (to - from);
+        }
+        return result;
+    }
+
+    private record Samples(float[] audio) implements WhisperAudioSource {
+        @Override
+        public long sampleCount() {
+            return audio.length;
+        }
+
+        @Override
+        public float[] readSamples(long startSample, int sampleCount) {
+            int from = (int) Math.max(0, Math.min(audio.length, startSample));
+            int to = (int) Math.max(from, Math.min(audio.length, startSample + sampleCount));
+            return Arrays.copyOfRange(audio, from, to);
+        }
+    }
+
+    static String seconds(double seconds) {
+        return String.format(Locale.ROOT, "%.1f s", seconds);
+    }
+}

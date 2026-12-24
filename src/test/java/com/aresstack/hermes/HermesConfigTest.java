@@ -1,0 +1,49 @@
+package com.aresstack.hermes;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class HermesConfigTest {
+    private static final Path HOME = Path.of("home");
+
+    @Test
+    void localRunNeedsOnlyAPort() {
+        HermesConfig config = HermesConfig.from(Map.of("SERVER_PORT", "18099", "SECURITY_MODE", "none"), HOME);
+
+        assertEquals("127.0.0.1", config.host());
+        assertEquals(18099, config.port());
+        assertEquals(HOME.resolve(".hermes"), config.home());
+        assertEquals("de_DE-thorsten-high", config.voice());
+        assertEquals("large-v3-turbo", config.whisperModel());
+        assertEquals("de", config.language());
+        assertEquals("hermes", config.requiredScope());
+    }
+
+    @Test
+    void protectedRunNeedsHttpsOrigins() {
+        assertThrows(IllegalArgumentException.class, () -> HermesConfig.from(Map.of("SERVER_PORT", "8086"), HOME));
+
+        HermesConfig config = HermesConfig.from(Map.of("SERVER_PORT", "8086",
+                "PUBLIC_ORIGIN", "https://hermes.example.org/",
+                "CENTRAL_OAUTH_ISSUER", "https://hermes.example.org"), HOME);
+
+        assertEquals("central-oauth", config.securityMode());
+        assertEquals("https://hermes.example.org", config.publicOrigin());
+    }
+
+    @Test
+    void neverListensBeyondThisMachine() {
+        assertThrows(IllegalArgumentException.class, () -> HermesConfig.from(
+                Map.of("SERVER_PORT", "8086", "SECURITY_MODE", "none", "SERVER_HOST", "0.0.0.0"), HOME));
+    }
+
+    @Test
+    void portIsRequired() {
+        assertThrows(IllegalArgumentException.class, () -> HermesConfig.from(Map.of("SECURITY_MODE", "none"), HOME));
+    }
+}
