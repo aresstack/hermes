@@ -45,7 +45,7 @@ public final class HermesApplication {
         Files.createDirectories(config.home());
         Downloads downloads = new Downloads();
         NeuralVoice neural = new NeuralVoice(config.home().resolve("tts"), config.language(),
-                config.voiceReference());
+                config.voiceReference(), downloads);
         Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural);
         neural.warmUp();
         boolean onGraphicsCard = "gpu".equals(config.whisperEngine());

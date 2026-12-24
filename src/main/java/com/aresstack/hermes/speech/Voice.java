@@ -90,24 +90,49 @@ public final class Voice implements AutoCloseable {
                     + (state == null ? "." : ": " + state + "."));
         }
         long started = System.nanoTime();
-        String note = "";
-        for (String sentence : sentences) {
-            byte[] wav = null;
-            if (lifelike) {
+        // The lifelike voice needs about as long to compute a sentence as to say it, so the next sentence is
+        // computed while the current one plays.
+        boolean[] stillLifelike = {lifelike};
+        String[] note = {""};
+        java.util.concurrent.ExecutorService ahead = java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "hermes-voice-ahead");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            java.util.concurrent.Future<byte[]> next = ahead.submit(() -> wav(sentences.get(0), stillLifelike, note));
+            for (int i = 0; i < sentences.size(); i++) {
+                byte[] wav;
                 try {
-                    wav = neural.synthesize(sentence);
-                } catch (java.io.IOException failed) {
-                    // Finish what is being said with the built-in voice rather than fall silent.
-                    lifelike = false;
-                    note = " Chatterbox ist ausgefallen (" + failed.getMessage() + "), weiter mit " + id + ".";
-                    if (!installed()) throw failed;
+                    wav = next.get();
+                } catch (java.util.concurrent.ExecutionException failed) {
+                    throw failed.getCause() instanceof Exception cause ? cause : failed;
                 }
+                if (i + 1 < sentences.size()) {
+                    String following = sentences.get(i + 1);
+                    next = ahead.submit(() -> wav(following, stillLifelike, note));
+                }
+                Loudspeaker.play(Loudspeaker.loud(wav));
             }
-            if (wav == null) wav = adapter.synthesize(id, null, sentence).wav();
-            Loudspeaker.play(Loudspeaker.loud(wav));
+        } finally {
+            ahead.shutdownNow();
         }
         return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s%s", sentences.size(),
-                sentences.size() == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note);
+                sentences.size() == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note[0]);
+    }
+
+    private byte[] wav(String sentence, boolean[] lifelike, String[] note) throws Exception {
+        if (lifelike[0]) {
+            try {
+                return neural.synthesize(sentence);
+            } catch (java.io.IOException failed) {
+                // Finish what is being said with the built-in voice rather than fall silent.
+                lifelike[0] = false;
+                note[0] = " Chatterbox ist ausgefallen (" + failed.getMessage() + "), weiter mit " + id + ".";
+                if (!installed()) throw failed;
+            }
+        }
+        return adapter.synthesize(id, null, sentence).wav();
     }
 
     /** Short pieces keep the wait before the first sound small and stay inside the voice's token limit. */

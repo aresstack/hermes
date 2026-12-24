@@ -22,10 +22,17 @@ import java.util.List;
  */
 public final class NeuralVoice implements AutoCloseable {
     private static final String SCRIPT = "chatterbox_server.py";
+    /**
+     * The German speaker of Resemble's own Chatterbox demo. Without a reference in the spoken language the model
+     * speaks with its English default voice, and German then carries a strong American accent.
+     */
+    private static final String GERMAN_REFERENCE =
+            "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/de_f1.flac";
 
     private final Path home;
     private final String language;
-    private final Path reference;
+    private final Path configuredReference;
+    private final Downloads downloads;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private volatile boolean ready;
     private volatile String problem;
@@ -34,12 +41,20 @@ public final class NeuralVoice implements AutoCloseable {
 
     /**
      * @param home      {@code ~/.hermes/tts}
-     * @param reference a recording whose voice is to be spoken with, or null for the model's own voice
+     * @param reference a recording whose voice is to be spoken with, or null for the demo speaker of the language
      */
-    public NeuralVoice(Path home, String language, Path reference) {
+    public NeuralVoice(Path home, String language, Path reference, Downloads downloads) {
         this.home = home;
         this.language = language;
-        this.reference = reference;
+        this.configuredReference = reference;
+        this.downloads = downloads;
+    }
+
+    /** The recording the voice is taken from: the configured one, else the demo speaker of the language if there. */
+    Path reference() {
+        if (configuredReference != null) return configuredReference;
+        Path standard = home.resolve("reference-" + language + ".flac");
+        return Files.isRegularFile(standard) ? standard : null;
     }
 
     private Path python() {
@@ -63,6 +78,11 @@ public final class NeuralVoice implements AutoCloseable {
         if (!installed()) return;
         Thread worker = new Thread(() -> {
             try {
+                if (configuredReference == null && "de".equals(language)) {
+                    // If this download fails, the model's own voice speaks, with its accent.
+                    downloads.fetchNow("Sprechprobe Deutsch", List.of(new Downloads.File(
+                            URI.create(GERMAN_REFERENCE), home.resolve("reference-de.flac"))));
+                }
                 start();
             } catch (Exception failed) {
                 problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
@@ -76,7 +96,7 @@ public final class NeuralVoice implements AutoCloseable {
     public String describe() {
         if (!installed()) return "Chatterbox ist nicht installiert (tools\\install-chatterbox.ps1)";
         return "Chatterbox Multilingual auf der Grafikkarte"
-                + (reference == null ? "" : ", Stimme nach " + reference.getFileName())
+                + (reference() == null ? ", eigene Stimme des Modells" : ", Stimme nach " + reference().getFileName())
                 + (ready() ? "" : ", wird gerade geladen")
                 + (problem == null ? "" : "; letzter Fehler: " + problem);
     }
@@ -118,7 +138,7 @@ public final class NeuralVoice implements AutoCloseable {
         Path log = home.resolve("chatterbox.log");
         ProcessBuilder builder = new ProcessBuilder(python().toString(), "-u", script.toString(),
                 String.valueOf(port), String.valueOf(ProcessHandle.current().pid()),
-                reference == null ? "" : reference.toString())
+                reference() == null ? "" : reference().toString())
                 .directory(home.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
         // Models and caches stay inside Hermes' folder.
         builder.environment().put("HF_HOME", home.resolve("huggingface").toString());
