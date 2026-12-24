@@ -52,7 +52,9 @@ if (-not (Test-Path $python)) {
 # chatterbox-tts 0.1.7 pins torch 2.6.0 for Python below 3.14; that build has no kernels for RTX 50 cards.
 $overrides = Join-Path $tts 'overrides.txt'
 Set-Content -Path $overrides -Encoding ascii -Value @('torch>=2.9,<2.10', 'torchaudio>=2.9,<2.10')
-& $uv pip install --python $python --torch-backend cu128 --override $overrides 'chatterbox-tts==0.1.7'
+# setuptools below 81: Chatterbox's watermarker imports pkg_resources, which later setuptools no longer ship;
+# without it the model fails to load with "'NoneType' object is not callable".
+& $uv pip install --python $python --torch-backend cu128 --override $overrides 'chatterbox-tts==0.1.7' 'setuptools<81'
 if ($LASTEXITCODE -ne 0) { throw "installation failed with exit code $LASTEXITCODE" }
 
 & $python -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '-')"
