@@ -56,6 +56,29 @@ final class Loudspeaker {
         }
     }
 
+    /**
+     * The same 16-bit WAV with its loudest sample raised to nine tenths of full scale. The Piper voices come out
+     * of the model well below that (the user: "viel zu leise"), and how loud differs from sentence to sentence.
+     * Quiet passages are raised at most tenfold, so a sentence of near silence does not become noise.
+     */
+    static byte[] loud(byte[] wav) {
+        if (wav.length <= 46) return wav;
+        int peak = 1;
+        for (int i = 44; i + 1 < wav.length; i += 2) {
+            peak = Math.max(peak, Math.abs((short) ((wav[i] & 0xff) | (wav[i + 1] << 8))));
+        }
+        double gain = Math.min(10.0, 0.9 * Short.MAX_VALUE / peak);
+        if (gain <= 1.05) return wav;
+        byte[] result = wav.clone();
+        for (int i = 44; i + 1 < result.length; i += 2) {
+            int value = (int) Math.round((short) ((wav[i] & 0xff) | (wav[i + 1] << 8)) * gain);
+            value = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
+            result[i] = (byte) value;
+            result[i + 1] = (byte) (value >> 8);
+        }
+        return result;
+    }
+
     /** A short tone that tells the user the microphone is open now. */
     static void cue() {
         try {
@@ -76,7 +99,7 @@ final class Loudspeaker {
         wav.put(new byte[]{'d', 'a', 't', 'a'}).putInt(samples * 2);
         for (int i = 0; i < samples; i++) {
             double fade = Math.min(1.0, Math.min(i, samples - i) / (rate * 0.01));
-            wav.putShort((short) (Math.sin(2 * Math.PI * hertz * i / rate) * 6000 * fade));
+            wav.putShort((short) (Math.sin(2 * Math.PI * hertz * i / rate) * 14000 * fade));
         }
         return wav.array();
     }

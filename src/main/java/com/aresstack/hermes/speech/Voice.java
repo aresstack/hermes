@@ -76,7 +76,7 @@ public final class Voice implements AutoCloseable {
         if (sentences.isEmpty()) throw new IllegalArgumentException("Kein Text zum Sprechen.");
         long started = System.nanoTime();
         for (String sentence : sentences) {
-            Loudspeaker.play(adapter.synthesize(id, null, sentence).wav());
+            Loudspeaker.play(Loudspeaker.loud(adapter.synthesize(id, null, sentence).wav()));
         }
         return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s", sentences.size(),
                 sentences.size() == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9);
