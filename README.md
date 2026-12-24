@@ -19,22 +19,23 @@ Speech runs on the machine itself: nothing you say and nothing Hermes says is se
 - **Voice:** Piper voices on ONNX Runtime with the German phonemizer of
   [enterprise-ai-client](https://github.com/aresstack/enterprise-ai-client) (sources under
   `com.aresstack.enterpriseai.speech`, taken over unchanged). Default `de_DE-thorsten-high`.
-- **Recognition:** Whisper on DirectML through
-  [win-directml-java](https://github.com/aresstack/win-directml-java), as in Space Harvester. Default `small`.
+- **Recognition:** Whisper `large-v3` on the NVIDIA graphics card, through the CUDA build of
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Hermes starts whisper.cpp's server on a loopback port and
+  keeps the model in graphics memory (about 3 GB). Measured on an RTX 5080 (24.12.2026): 0.56 s for a recording of
+  6.8 s; the very first recognition after a start took 54 s, which Hermes spends on silence at startup.
 
-  | Model (`WHISPER_MODEL`) | Download | Answer after a 3 s sentence¹ |
-  | --- | --- | --- |
-  | `tiny` | 150 MB | 5–9 s, many wrong words |
-  | `small` (default) | 925 MB | 5–7 s |
-  | `large-v3-turbo` | 1.5 GB | about 40 s |
+  The program is the official Windows build of one pinned pre-release (`b5907`, `whisper-bin-win-cuda-12.4.0-x64.zip`,
+  701 MB) and is unpacked only if its SHA-256 matches the one of that release. Updating means changing tag, file
+  name and checksum in `GpuWhisper`.
 
-  ¹ Measured once on one machine (Ryzen 9 3900X, 24.12.2026), including the 1 s pause that ends the answer. The
-  sentence came from the Piper voice over the sound card's loopback input, so the wording errors seen there say
-  little about a human speaker; the times do carry over.
+  Until that is set up, and whenever it fails, the Whisper of
+  [win-directml-java](https://github.com/aresstack/win-directml-java) takes over with the `small` model. Despite its
+  name that library computes Whisper on the processor: a three-second sentence took about 5 s with `small` and about
+  40 s with `large-v3-turbo` (Ryzen 9 3900X). `WHISPER_ENGINE=java` uses only this one.
 
-Both models are fetched once from Hugging Face on first start (`rhasspy/piper-voices`, `openai/whisper-<id>`) into
-`~/.hermes`. Until the Whisper model is there, Hermes uses a model Space Harvester already installed
-(`~/.space-harvester/models`), if there is one. `status` shows the progress.
+Everything is fetched once on first start into `~/.hermes`: the voice (`rhasspy/piper-voices` on Hugging Face), the
+whisper.cpp build (GitHub), its model (`ggerganov/whisper.cpp` on Hugging Face, 3 GB) and the fallback model
+(`openai/whisper-small`). `status` shows the progress.
 
 ## Build
 
@@ -70,8 +71,8 @@ Add a site with a managed application, as for Argos:
 | `SECURITY_MODE` | `central-oauth` |
 | Health path | `/health` |
 
-Optional: `VOICE` (Piper voice id), `WHISPER_MODEL` (`tiny` … `large-v3-turbo`, `large-v3`), `LANGUAGE` (default
-`de`), `MICROPHONE` (part of a microphone's name; default is the Windows default device, `status` lists the names),
+Optional: `VOICE` (Piper voice id), `WHISPER_ENGINE` (`gpu`, default, or `java`), `WHISPER_MODEL` (default
+`large-v3` on the graphics card, `small` on the processor), `LANGUAGE` (default `de`), `MICROPHONE` (part of a microphone's name; default is the Windows default device, `status` lists the names),
 `HERMES_HOME` (default `~/.hermes`).
 
 Hermes must run in your own desktop session (the webserver you start yourself does that): a Windows service account

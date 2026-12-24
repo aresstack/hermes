@@ -10,13 +10,18 @@ import java.util.Map;
  *
  * @param home         models, voices and nothing else; default {@code ~/.hermes}
  * @param voice        Piper voice id, e.g. {@code de_DE-thorsten-high}
- * @param whisperModel Whisper model id, e.g. {@code small} or {@code large-v3-turbo}
+ * @param whisperEngine {@code gpu}: whisper.cpp on the NVIDIA graphics card; {@code java}: on the processor only
+ * @param whisperModel Whisper model id for that engine, e.g. {@code large-v3}
  * @param language     language Whisper is told to expect, e.g. {@code de}
  * @param microphone   part of the name of the microphone to use; null for the Windows default
  */
 public record HermesConfig(String host, int port, String publicOrigin, String centralOauthIssuer, String securityMode,
-                           String requiredScope, Path home, String voice, String whisperModel, String language,
+                           String requiredScope, Path home, String voice, String whisperEngine, String whisperModel,
+                           String language,
                            String microphone) {
+
+    /** The model the recogniser on the processor uses: the largest that still answers within seconds there. */
+    static final String PROCESSOR_MODEL = "small";
 
     public static HermesConfig fromEnvironment() {
         return from(System.getenv(), Path.of(System.getProperty("user.home")));
@@ -56,13 +61,19 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
             requireHttps("PUBLIC_ORIGIN", publicOrigin);
             requireHttps("CENTRAL_OAUTH_ISSUER", issuer);
         }
+        String engine = setting(environment, "WHISPER_ENGINE", "gpu").toLowerCase(Locale.ROOT);
+        if (!"gpu".equals(engine) && !"java".equals(engine)) {
+            throw new IllegalArgumentException("WHISPER_ENGINE must be 'gpu' or 'java'.");
+        }
         String home = setting(environment, "HERMES_HOME", null);
         return new HermesConfig(host, port, publicOrigin, issuer, securityMode, scope,
                 home == null ? userHome.resolve(".hermes") : Path.of(home),
                 setting(environment, "VOICE", "de_DE-thorsten-high"),
-                // small, not the largest: measured on the development machine (24.12.2026), a three-second sentence
-                // took about 5 s with small and about 40 s with large-v3-turbo. A conversation needs the former.
-                setting(environment, "WHISPER_MODEL", "small"),
+                engine,
+                // The largest model where the graphics card computes (about a second per answer on a current
+                // card); small on the processor, where a three-second sentence took about 5 s with small and about
+                // 40 s with large-v3-turbo (Ryzen 9 3900X, 24.12.2026).
+                setting(environment, "WHISPER_MODEL", "gpu".equals(engine) ? "large-v3" : PROCESSOR_MODEL),
                 setting(environment, "LANGUAGE", "de"),
                 setting(environment, "MICROPHONE", null));
     }

@@ -3,6 +3,7 @@ package com.aresstack.hermes;
 import com.aresstack.hermes.desktop.Desktop;
 import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
+import com.aresstack.hermes.speech.GpuWhisper;
 import com.aresstack.hermes.speech.Voice;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServer;
@@ -43,21 +44,27 @@ public final class HermesApplication {
         Files.createDirectories(config.home());
         Downloads downloads = new Downloads();
         Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads);
+        boolean onGraphicsCard = "gpu".equals(config.whisperEngine());
+        GpuWhisper gpu = onGraphicsCard
+                ? new GpuWhisper(config.home(), config.whisperModel(), config.language(), downloads) : null;
         Ear ear = new Ear(config.home().resolve("models"),
                 Path.of(System.getProperty("user.home"), ".space-harvester", "models"),
-                config.whisperModel(), config.language(), downloads, config.microphone());
-        // Both are fetched once, in the background; the tools say how far they are until then.
+                onGraphicsCard ? HermesConfig.PROCESSOR_MODEL : config.whisperModel(), config.language(), downloads,
+                config.microphone(), gpu);
+        // Everything is fetched once, in the background; the tools say how far it is until then.
         voice.install();
         ear.install();
+        if (gpu != null) gpu.install();
 
         RunningServer running = serve(config, new HermesTools(new Desktop(), voice, ear, downloads).specifications());
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("hermes-shutdown").unstarted(() -> {
             running.close();
             voice.close();
+            if (gpu != null) gpu.close();
         }));
         System.out.println("Hermes ready: http://" + config.host() + ":" + running.port()
                 + "/ (MCP root, health: /health, voice: " + config.voice() + ", whisper: " + config.whisperModel()
-                + ")");
+                + " on " + (onGraphicsCard ? "the graphics card" : "the processor") + ")");
         running.server().join();
     }
 

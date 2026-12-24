@@ -22,9 +22,13 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Listens on the user's microphone until they have finished speaking and turns the recording into text with Whisper
- * on the local graphics card (DirectML, as in Space Harvester). Nothing leaves the machine. The microphone is open
- * only during a call of {@link #listen}.
+ * Listens on the user's microphone until they have finished speaking and turns the recording into text with Whisper.
+ * Nothing leaves the machine, and the microphone is open only during a call of {@link #listen}.
+ *
+ * <p>Two recognisers: {@link GpuWhisper} on the graphics card, which is what makes a large model fast enough for a
+ * conversation, and the Whisper of win-directml-java, which despite its name computes on the processor (pure Java
+ * with the Vector API). The second one needs nothing installed besides its model and takes over while the first is
+ * being set up or when it fails.
  */
 public final class Ear {
     /** @param text what was said, empty when nobody spoke; @param note anything the caller should know besides */
@@ -41,6 +45,7 @@ public final class Ear {
     private final String language;
     private final Downloads downloads;
     private final String microphone;
+    private final GpuWhisper gpu;
     private WhisperTranscriber transcriber;
     private Path loaded;
     private AskAiWhisperPipeline pipeline;
@@ -50,15 +55,17 @@ public final class Ear {
      * @param otherModels models another program already fetched (Space Harvester); used until the wanted one is there
      * @param wanted      Whisper model id such as {@code large-v3-turbo}
      * @param microphone  part of the name of the microphone to use; null or blank for the Windows default
+     * @param gpu         the recogniser on the graphics card, or null to use only the one on the processor
      */
     public Ear(Path models, Path otherModels, String wanted, String language, Downloads downloads,
-               String microphone) {
+               String microphone, GpuWhisper gpu) {
         this.models = models;
         this.otherModels = otherModels;
         this.wanted = wanted;
         this.language = language;
         this.downloads = downloads;
         this.microphone = microphone == null || microphone.isBlank() ? null : microphone.strip();
+        this.gpu = gpu;
     }
 
     String label() {
@@ -120,12 +127,20 @@ public final class Ear {
 
     /** Which model listening uses right now, for the status tool. */
     public String describe() {
+        if (gpu != null) {
+            return gpu.describe() + (gpu.ready() ? "" : "; bis dahin " + describeProcessor());
+        }
+        return describeProcessor();
+    }
+
+    private String describeProcessor() {
         try {
             Path model = model();
             String name = model.getFileName().toString();
-            if (installed()) return name;
+            if (installed()) return name + " auf dem Prozessor";
             String state = downloads.describe(label());
-            return name + " als Ersatz, bis " + wanted + " da ist" + (state == null ? "" : " (" + state + ")");
+            return name + " auf dem Prozessor als Ersatz, bis " + wanted + " da ist"
+                    + (state == null ? "" : " (" + state + ")");
         } catch (IOException | RuntimeException unavailable) {
             return unavailable.getMessage();
         }
@@ -139,21 +154,36 @@ public final class Ear {
      */
     public synchronized Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue)
             throws Exception {
-        Path model = model(); // fail before opening the microphone when nothing could be recognised anyway
+        // Fail before opening the microphone when nothing could be recognised anyway.
+        boolean onGraphicsCard = gpu != null && gpu.ready();
+        Path model = onGraphicsCard ? null : model();
         Mixer.Info device = device(microphone);
         if (cue) Voice.cue();
         SpeechGate gate = new SpeechGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
         float[] audio = record(gate, device);
         double seconds = audio.length / (double) RATE;
-        String name = model.getFileName().toString();
         if (!gate.started()) {
             // Say what the microphone delivered: a muted or wrong microphone looks exactly like a silent user.
-            return new Heard("", seconds, name, String.format(Locale.GERMANY,
+            return new Heard("", seconds, "", String.format(Locale.GERMANY,
                     "Niemand hat gesprochen. Mikrofon: %s; lautester Moment %.4f, als Sprache zählt erst über %.4f. "
                             + "Vorhandene Mikrofone: %s.",
                     device == null ? "Windows-Standardgerät" : device.getName(), gate.loudest(), gate.threshold(),
                     String.join("; ", microphones())));
         }
+        String note = "";
+        if (onGraphicsCard) {
+            try {
+                return new Heard(gpu.transcribe(audio), seconds, gpu.describe(), "");
+            } catch (IOException failed) {
+                // The answer is recorded; recognise it on the processor rather than lose it.
+                note = "Erkennung auf der Grafikkarte fehlgeschlagen (" + failed.getMessage()
+                        + "), deshalb auf dem Prozessor erkannt. ";
+                model = model();
+            }
+        } else if (gpu != null) {
+            note = "Auf dem Prozessor erkannt: " + gpu.describe() + ". ";
+        }
+        String name = model.getFileName().toString();
         if (transcriber == null || !model.equals(loaded)) {
             transcriber = new WhisperTranscriber(model);
             loaded = model;
@@ -163,9 +193,10 @@ public final class Ear {
                     WhisperDecodingOptions.defaults().withLanguage(language));
         }
         String text = pipeline.transcribe(new Samples(audio), transcriber, part -> { }).getText().strip();
-        String note = installed() ? "" : "Erkannt mit dem Ersatzmodell " + name + "; " + label() + ": "
-                + downloads.describe(label()) + ".";
-        return new Heard(text, seconds, name, note);
+        if (!installed()) {
+            note += "Ersatzmodell " + name + "; " + label() + ": " + downloads.describe(label()) + ".";
+        }
+        return new Heard(text, seconds, name, note.strip());
     }
 
     /** The names of the microphones Windows offers, without opening one. */

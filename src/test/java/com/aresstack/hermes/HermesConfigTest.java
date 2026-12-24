@@ -19,7 +19,8 @@ class HermesConfigTest {
         assertEquals(18099, config.port());
         assertEquals(HOME.resolve(".hermes"), config.home());
         assertEquals("de_DE-thorsten-high", config.voice());
-        assertEquals("small", config.whisperModel());
+        assertEquals("gpu", config.whisperEngine());
+        assertEquals("large-v3", config.whisperModel());
         assertEquals("de", config.language());
         assertEquals("hermes", config.requiredScope());
     }
@@ -40,6 +41,17 @@ class HermesConfigTest {
     void neverListensBeyondThisMachine() {
         assertThrows(IllegalArgumentException.class, () -> HermesConfig.from(
                 Map.of("SERVER_PORT", "8086", "SECURITY_MODE", "none", "SERVER_HOST", "0.0.0.0"), HOME));
+    }
+
+    @Test
+    void onTheProcessorTheSmallModelIsTheDefault() {
+        HermesConfig config = HermesConfig.from(
+                Map.of("SERVER_PORT", "18099", "SECURITY_MODE", "none", "WHISPER_ENGINE", "java"), HOME);
+
+        assertEquals("java", config.whisperEngine());
+        assertEquals("small", config.whisperModel());
+        assertThrows(IllegalArgumentException.class, () -> HermesConfig.from(
+                Map.of("SERVER_PORT", "18099", "SECURITY_MODE", "none", "WHISPER_ENGINE", "cloud"), HOME));
     }
 
     @Test

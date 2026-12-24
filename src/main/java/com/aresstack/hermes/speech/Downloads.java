@@ -47,7 +47,19 @@ public final class Downloads {
         worker.start();
     }
 
-    private void fetch(String label, List<File> files) {
+    /**
+     * Fetches the missing files now and returns when they are there; false when a download failed (the reason is
+     * in {@link #describe(String)}). For callers that have to do something with the files afterwards.
+     */
+    public boolean fetchNow(String label, List<File> files) {
+        List<File> missing = new ArrayList<>();
+        for (File file : files) if (!Files.isRegularFile(file.target())) missing.add(file);
+        if (missing.isEmpty()) return true;
+        report(label, 0, -1, null, false);
+        return fetch(label, missing);
+    }
+
+    private boolean fetch(String label, List<File> files) {
         long done = 0;
         try {
             for (File file : files) {
@@ -73,12 +85,19 @@ public final class Downloads {
                 Files.move(part, file.target(), StandardCopyOption.REPLACE_EXISTING);
             }
             report(label, done, done, null, true);
+            return true;
         } catch (IOException | RuntimeException failed) {
             report(label, done, -1, failed.getMessage() == null ? failed.toString() : failed.getMessage(), true);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             report(label, done, -1, "abgebrochen", true);
         }
+        return false;
+    }
+
+    /** Records a failure that happened after the download, e.g. a checksum that does not match. */
+    public void fail(String label, String reason) {
+        report(label, 0, -1, reason, true);
     }
 
     private void report(String label, long done, long total, String error, boolean finished) {

@@ -44,7 +44,7 @@ class EarTest {
     void usesTheWantedModelOnceItIsComplete(@TempDir Path home) throws Exception {
         model(home.resolve("own/whisper-large-v3-turbo"), 10);
         model(home.resolve("other/whisper-tiny-abc"), 99);
-        Ear ear = new Ear(home.resolve("own"), home.resolve("other"), "large-v3-turbo", "de", new Downloads(), null);
+        Ear ear = new Ear(home.resolve("own"), home.resolve("other"), "large-v3-turbo", "de", new Downloads(), null, null);
 
         assertTrue(ear.installed());
         assertEquals(home.resolve("own/whisper-large-v3-turbo"), ear.model());
