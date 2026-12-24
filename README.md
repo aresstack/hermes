@@ -16,9 +16,38 @@ looks at.
 
 Speech runs on the machine itself: nothing you say and nothing Hermes says is sent to a speech service.
 
-- **Voice:** Piper voices on ONNX Runtime with the German phonemizer of
-  [enterprise-ai-client](https://github.com/aresstack/enterprise-ai-client) (sources under
-  `com.aresstack.enterpriseai.speech`, taken over unchanged). Default `de_DE-thorsten-high`.
+## For programs on the same computer
+
+A program that runs as the same user can use ear and voice without MCP and OAuth, e.g. to let its user talk with
+its own assistant as on the phone. At every start Hermes writes the address of this door and a fresh token into
+its home folder: `local-endpoint.txt` (e.g. `http://127.0.0.1:8087/local`) and `local-token.txt`. The token goes
+into `Authorization: Bearer ...`.
+
+| Request | What it does |
+| --- | --- |
+| `POST /local/speak` | The body is the text, UTF-8. It may still be written while Hermes already speaks (a chunked upload): every sentence is spoken as soon as the space after its end has arrived. Answers when the last word has been spoken; closing the connection early drops what has not been said. |
+| `POST /local/listen?wait=&max=&pause=&cue=` | Opens the microphone until the user has spoken and paused. Answers `{"text": ..., "note": ...}`; `text` is empty when nobody spoke. |
+| `GET /local/status` | Voice, recognition and microphone, as the `status` tool reports them. |
+
+A request that came through a proxy (it carries `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Host` or `Via`) is
+refused with 403 whatever token it carries, so the door cannot be reached through the webserver in front of
+Hermes. Checked in the running service: 200 with the token on the loopback address, 401 without it, 403 through
+the public address.
+
+- **Voice:** the Piper voice `de_DE-thorsten-high`, spoken by Piper's own program
+  ([rhasspy/piper](https://github.com/rhasspy/piper), release `2023.11.14-2`, unpacked only if its checksum matches).
+  It is understandable and fast enough for a live conversation: measured on the developer's machine
+  (24.12.2026), 10.9 s of speech took 4.3 s to compute. Hermes keeps the program running and speaks sentence by
+  sentence, computing the next one while one plays.
+
+  Until Piper's program is there, and whenever it fails, the same voice is spoken through ONNX Runtime with the
+  German phonemizer of [enterprise-ai-client](https://github.com/aresstack/enterprise-ai-client) (sources under
+  `com.aresstack.enterpriseai.speech`, taken over unchanged). That phonemizer only approximates Piper's
+  pronunciation; in a listening test single words were not understood.
+
+  `VOICE_ENGINE=chatterbox` speaks with the lifelike Chatterbox Multilingual voice on the graphics card instead
+  (set up with `tools/install-chatterbox.ps1`). It computes more slowly than it speaks (about 1.35 s per second of
+  speech on an RTX 5080), so it is not suited to a live conversation.
 - **Recognition:** Whisper `large-v3` on the NVIDIA graphics card, through the CUDA build of
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Hermes starts whisper.cpp's server on a loopback port and
   keeps the model in graphics memory (about 3 GB). Measured on an RTX 5080 (24.12.2026): 0.56 s for a recording of
@@ -71,7 +100,8 @@ Add a site with a managed application, as for Argos:
 | `SECURITY_MODE` | `central-oauth` |
 | Health path | `/health` |
 
-Optional: `VOICE` (Piper voice id), `WHISPER_ENGINE` (`gpu`, default, or `java`), `WHISPER_MODEL` (default
+Optional: `VOICE` (Piper voice id), `VOICE_ENGINE` (`piper`, default, or `chatterbox`), `VOICE_REFERENCE` (a
+recording whose speaker Chatterbox imitates), `WHISPER_ENGINE` (`gpu`, default, or `java`), `WHISPER_MODEL` (default
 `large-v3` on the graphics card, `small` on the processor), `LANGUAGE` (default `de`), `MICROPHONE` (part of a microphone's name; default is the Windows default device, `status` lists the names),
 `HERMES_HOME` (default `~/.hermes`).
 
@@ -82,5 +112,7 @@ has no desktop to photograph, no microphone and no loudspeakers.
 
 - Hermes listens on loopback only; `SERVER_HOST` other than `127.0.0.1`/`::1` is refused. Access from outside goes
   through the webserver and its OAuth check.
-- The microphone is open only during a `listen` or `ask` call, and a short tone marks the moment it opens.
+- The microphone is open only during a `listen` or `ask` call or a `/local/listen` request, and a short tone marks
+  the moment it opens. A program that holds a conversation through the local door opens it once per turn of the
+  user, not for the whole conversation.
 - Hermes looks and talks. It does not click, type or change anything in the programs it shows.
