@@ -143,6 +143,96 @@ public final class Voice implements AutoCloseable {
     }
 
     /**
+     * Speaks text that is still being written, e.g. the answer of a language model: every sentence is spoken as
+     * soon as it is complete, and the next ones are computed while one is playing, so the listener hears the
+     * beginning long before the end exists. Returns when the text has ended and the last sample has been played.
+     * When the text breaks off (the writer went away), what has not been said yet is dropped.
+     */
+    public synchronized String speak(java.io.Reader arriving) throws Exception {
+        boolean lifelike = preferLifelike && neural != null && neural.ready();
+        if (!lifelike && !installed()) {
+            install();
+            String state = downloads.describe(label());
+            throw new IllegalStateException("Die Stimme " + id + " ist noch nicht auf dem Rechner"
+                    + (state == null ? "." : ": " + state + "."));
+        }
+        long started = System.nanoTime();
+        boolean[] stillLifelike = {lifelike};
+        String[] note = {""};
+        java.util.concurrent.ExecutorService ahead = java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "hermes-voice-ahead");
+            thread.setDaemon(true);
+            return thread;
+        });
+        java.util.concurrent.BlockingQueue<java.util.concurrent.Future<byte[]>> computed =
+                new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.Future<byte[]> end = java.util.concurrent.CompletableFuture.completedFuture(new byte[0]);
+        java.util.concurrent.atomic.AtomicReference<Exception> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread player = new Thread(() -> {
+            try {
+                while (true) {
+                    java.util.concurrent.Future<byte[]> next = computed.take();
+                    if (next == end) return;
+                    Loudspeaker.play(Loudspeaker.loud(next.get()));
+                }
+            } catch (Exception failed) {
+                failure.set(failed.getCause() instanceof Exception cause ? cause : failed);
+            }
+        }, "hermes-voice-stream");
+        player.setDaemon(true);
+        player.start();
+        int spoken = 0;
+        try {
+            StringBuilder waiting = new StringBuilder();
+            char[] chunk = new char[512];
+            int read;
+            while (failure.get() == null && (read = arriving.read(chunk)) >= 0) {
+                waiting.append(chunk, 0, read);
+                for (String sentence : complete(waiting)) {
+                    computed.add(ahead.submit(() -> wav(spelled(sentence), stillLifelike, note)));
+                    spoken++;
+                }
+            }
+            for (String sentence : sentences(waiting.toString())) {
+                computed.add(ahead.submit(() -> wav(spelled(sentence), stillLifelike, note)));
+                spoken++;
+            }
+        } catch (java.io.IOException brokenOff) {
+            computed.clear();
+            throw brokenOff;
+        } finally {
+            computed.add(end);
+            player.join();
+            ahead.shutdownNow();
+        }
+        if (failure.get() != null) throw failure.get();
+        if (spoken == 0) throw new IllegalArgumentException("Kein Text zum Sprechen.");
+        return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s%s", spoken,
+                spoken == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note[0]);
+    }
+
+    private String spelled(String sentence) {
+        return pronunciation == null ? sentence : pronunciation.apply(sentence);
+    }
+
+    /**
+     * Takes the sentences that are complete out of text that is still arriving and leaves the unfinished rest. A
+     * sentence counts as complete once the space or line break after its end has arrived, so "3.5" or a
+     * sentence whose last word is still being written is not cut.
+     */
+    static List<String> complete(StringBuilder arriving) {
+        java.util.regex.Matcher ends = SENTENCE_END.matcher(arriving);
+        int cut = -1;
+        while (ends.find()) cut = ends.end();
+        if (cut < 0) return List.of();
+        String done = arriving.substring(0, cut);
+        arriving.delete(0, cut);
+        return sentences(done);
+    }
+
+    private static final java.util.regex.Pattern SENTENCE_END = java.util.regex.Pattern.compile("(?<=[.!?…:;])\\s+|\\R+");
+
+    /**
      * How long to hold the first sentence back so that the following ones are ready when their turn comes. The
      * lifelike voice computes more slowly than it speaks (measured: about 1.35 s per second of speech), so
      * starting at once leaves a gap before every further sentence, and the user heard that as chopped speech.

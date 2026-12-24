@@ -95,6 +95,11 @@ final class HermesTools {
         return heard.note().isEmpty() ? text : text + "\n[" + heard.note() + "]";
     }
 
+    /** Voice, recognition, microphone and pending downloads, as the status tool reports them. */
+    String describe() {
+        return status();
+    }
+
     private String status() {
         String pending = downloads.describe();
         return "Stimme: " + voice.describe()

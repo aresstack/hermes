@@ -33,6 +33,20 @@ class VoiceTest {
     }
 
     @Test
+    void textThatIsStillArrivingGivesUpOnlyItsCompleteSentences() {
+        StringBuilder arriving = new StringBuilder("Der Kurs fiel um 3.5 Prozent. Das ist vi");
+
+        assertEquals(List.of("Der Kurs fiel um 3.5 Prozent."), Voice.complete(arriving));
+        assertEquals("Das ist vi", arriving.toString());
+
+        arriving.append("el.");
+        assertTrue(Voice.complete(arriving).isEmpty(), "the space after the full stop has not arrived yet");
+        arriving.append(" Mehr");
+        assertEquals(List.of("Das ist viel."), Voice.complete(arriving));
+        assertEquals("Mehr", arriving.toString());
+    }
+
+    @Test
     void aSingleSentenceStartsAtOnce() {
         assertEquals(0, Voice.headStart(List.of("Der Build ist durch.")));
     }
