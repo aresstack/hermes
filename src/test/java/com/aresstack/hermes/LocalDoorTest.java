@@ -37,12 +37,12 @@ class LocalDoorTest {
         // As in production, with OAuth on the MCP root: the door must not be behind that check, it has its own.
         HermesConfig config = HermesConfig.from(Map.of("SERVER_PORT", String.valueOf(free), "HERMES_HOME", home.toString(),
                 "PUBLIC_ORIGIN", "https://hermes.example.org", "CENTRAL_OAUTH_ISSUER", "https://login.example.org"), home);
-        running = HermesApplication.serve(config, List.of(), secret -> new LocalDoor(text -> {
+        running = HermesApplication.serve(config, List.of(), secret -> new LocalDoor((voice, text) -> {
             StringBuilder all = new StringBuilder();
             char[] chunk = new char[64];
             int read;
             while ((read = text.read(chunk)) >= 0) all.append(chunk, 0, read);
-            spoken.add(all.toString());
+            spoken.add((voice == null ? "" : voice + ": ") + all);
             return "Gesprochen: 1 Satz";
         }, (max, wait, pause, cue) -> {
             listened.add(max + "/" + wait + "/" + pause + "/" + cue);
@@ -90,6 +90,19 @@ class LocalDoorTest {
         assertEquals(200, connection.getResponseCode());
         assertEquals("Gesprochen: 1 Satz", body(connection));
         assertEquals(List.of("Die Zinsen bleiben, wie sie sind. Für jetzt."), spoken);
+    }
+
+    @Test
+    void theVoiceNamedInTheAddressSpeaksTheText() throws Exception {
+        HttpURLConnection connection = open("/speak?voice=de_DE-ramona-low", "POST", token);
+        connection.setDoOutput(true);
+        // No content type: Java then announces a form, and the text must still arrive as the text.
+        try (OutputStream out = connection.getOutputStream()) {
+            out.write("Guten Abend.".getBytes(StandardCharsets.UTF_8));
+        }
+
+        assertEquals(200, connection.getResponseCode());
+        assertEquals(List.of("de_DE-ramona-low: Guten Abend."), spoken);
     }
 
     @Test

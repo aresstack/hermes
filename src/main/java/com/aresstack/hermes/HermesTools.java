@@ -3,7 +3,7 @@ package com.aresstack.hermes;
 import com.aresstack.hermes.desktop.Desktop;
 import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
-import com.aresstack.hermes.speech.Voice;
+import com.aresstack.hermes.speech.Voices;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.ImageContent;
@@ -25,13 +25,13 @@ final class HermesTools {
             + "and keep what you say short, as in a conversation. The user speaks German unless they say otherwise.";
 
     private final Desktop desktop;
-    private final Voice voice;
+    private final Voices voices;
     private final Ear ear;
     private final Downloads downloads;
 
-    HermesTools(Desktop desktop, Voice voice, Ear ear, Downloads downloads) {
+    HermesTools(Desktop desktop, Voices voices, Ear ear, Downloads downloads) {
         this.desktop = desktop;
-        this.voice = voice;
+        this.voices = voices;
         this.ear = ear;
         this.downloads = downloads;
     }
@@ -58,8 +58,11 @@ final class HermesTools {
                 text("speak", "Say something to the user through their loudspeakers with a local voice. Returns "
                                 + "when the last word has been spoken. Example: {\"text\":\"Der Build ist durch.\"}",
                         Map.of("text", field("string", "What to say, in the user's language, in plain sentences "
-                                + "without markup")),
-                        List.of("text"), args -> voice.speak(string(args, "text"))),
+                                        + "without markup"),
+                                "voice", field("string", "Optional: another Piper voice for this text, e.g. "
+                                        + "de_DE-ramona-low. It is fetched on first use; until then the usual "
+                                        + "voice speaks. Omit for the usual voice.")),
+                        List.of("text"), args -> voices.speak(optionalString(args, "voice"), string(args, "text"))),
                 text("listen", "Open the user's microphone, wait until they have spoken and paused, and return "
                                 + "what they said as text (recognised locally). A short tone tells them when to "
                                 + "speak.", listening, List.of(), args -> heard(listen(args))),
@@ -67,7 +70,7 @@ final class HermesTools {
                                 + "listen in one call. Example: {\"text\":\"Soll ich das so committen?\"}",
                         merged(Map.of("text", field("string", "What to say before listening")), listening),
                         List.of("text"), args -> {
-                            voice.speak(string(args, "text"));
+                            voices.speak(null, string(args, "text"));
                             return heard(listen(args));
                         }),
                 text("status", "Report whether voice and speech recognition are ready on the user's computer, "
@@ -102,7 +105,7 @@ final class HermesTools {
 
     private String status() {
         String pending = downloads.describe();
-        return "Stimme: " + voice.describe()
+        return "Stimme: " + voices.describe()
                 + "\nSpracherkennung: " + ear.describe()
                 + "\nMikrofon: " + ear.microphone() + " (vorhanden: " + String.join("; ", Ear.microphones()) + ")"
                 + (pending.isEmpty() ? "" : "\nDownloads:\n" + pending);
