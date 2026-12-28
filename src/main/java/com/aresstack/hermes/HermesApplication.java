@@ -5,6 +5,8 @@ import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
 import com.aresstack.hermes.speech.GpuWhisper;
 import com.aresstack.hermes.speech.NeuralVoice;
+import com.aresstack.hermes.speech.OrpheusVoice;
+import com.aresstack.hermes.speech.QwenVoice;
 import com.aresstack.hermes.speech.PiperProgram;
 import com.aresstack.hermes.speech.Pronunciation;
 import com.aresstack.hermes.speech.Voice;
@@ -56,7 +58,11 @@ public final class HermesApplication {
         Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural,
                 pronunciation, piper, lifelike);
         // Further Piper voices a caller names for single utterances, each fetched when first asked for.
-        Voices voices = new Voices(config.home(), voice, downloads, pronunciation);
+        // The generators on the graphics card: nothing of them is fetched or loaded until the user asks for it or
+        // a caller names one that is on the machine.
+        Voices voices = new Voices(config.home(), voice, downloads, pronunciation)
+                .with(new OrpheusVoice(config.home(), config.ollamaUrl(), config.orpheusModel(), downloads))
+                .with(new QwenVoice(config.home(), config.qwenModel(), config.language(), downloads));
         piper.install();
         // The lifelike voice takes four gigabytes of graphics memory; load it only where it is asked for.
         if (lifelike) neural.warmUp();
@@ -79,7 +85,23 @@ public final class HermesApplication {
             return new LocalDoor.Heard(heard.text(), heard.note());
         };
         RunningServer running = serve(config, tools.specifications(),
-                token -> new LocalDoor(voices::speak, listener, ear::stop, tools::describe, token));
+                token -> new LocalDoor(voices::speak, listener, ear::stop, tools::describe,
+                        new LocalDoor.Generators() {
+                            @Override
+                            public String list() {
+                                return voices.catalogue();
+                            }
+
+                            @Override
+                            public String install(String generator) {
+                                return voices.install(generator);
+                            }
+
+                            @Override
+                            public String cancel(String generator) {
+                                return voices.cancel(generator);
+                            }
+                        }, token));
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("hermes-shutdown").unstarted(() -> {
             running.close();
             voices.close();

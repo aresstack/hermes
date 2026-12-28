@@ -17,13 +17,17 @@ import java.util.Map;
  * @param whisperModel Whisper model id for that engine, e.g. {@code large-v3}
  * @param language     language Whisper is told to expect, e.g. {@code de}
  * @param microphone   part of the name of the microphone to use; null for the Windows default
+ * @param ollamaUrl    the Ollama server on this computer that runs Orpheus
+ * @param orpheusModel Orpheus' name in Ollama; a model on Hugging Face is named {@code hf.co/<owner>/<name>}
+ * @param qwenModel    the Qwen3-TTS CustomVoice model on Hugging Face, 1.7B or the smaller 0.6B
  */
 public record HermesConfig(String host, int port, String publicOrigin, String centralOauthIssuer, String securityMode,
                            String requiredScope, Path home, String voice, String voiceEngine,
                            Path voiceReference,
                            String whisperEngine, String whisperModel,
                            String language,
-                           String microphone) {
+                           String microphone,
+                           String ollamaUrl, String orpheusModel, String qwenModel) {
 
     /** The model the recogniser on the processor uses: the largest that still answers within seconds there. */
     static final String PROCESSOR_MODEL = "small";
@@ -87,12 +91,25 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
                 // 40 s with large-v3-turbo (Ryzen 9 3900X, 24.12.2026).
                 setting(environment, "WHISPER_MODEL", "gpu".equals(engine) ? "large-v3" : PROCESSOR_MODEL),
                 setting(environment, "LANGUAGE", "de"),
-                setting(environment, "MICROPHONE", null));
+                setting(environment, "MICROPHONE", null),
+                ollama(setting(environment, "OLLAMA_URL", "http://127.0.0.1:11434")),
+                setting(environment, "ORPHEUS_MODEL", "hf.co/freddyaboulton/3b-de-ft-research_release-Q4_K_M-GGUF"),
+                setting(environment, "QWEN_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"));
     }
 
     private static String setting(Map<String, String> environment, String name, String fallback) {
         String value = environment.get(name);
         return value == null || value.isBlank() ? fallback : value.strip();
+    }
+
+    /** Sentences to be spoken go there, so only a server on this computer. */
+    private static String ollama(String value) {
+        String origin = origin(value);
+        if (!origin.matches("http://(127\\.0\\.0\\.1|localhost|\\[::1])(:\\d{1,5})?")) {
+            throw new IllegalArgumentException("OLLAMA_URL must be a server on this computer, e.g. "
+                    + "http://127.0.0.1:11434: " + value);
+        }
+        return origin;
     }
 
     private static String origin(String value) {

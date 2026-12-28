@@ -59,9 +59,12 @@ final class HermesTools {
                                 + "when the last word has been spoken. Example: {\"text\":\"Der Build ist durch.\"}",
                         Map.of("text", field("string", "What to say, in the user's language, in plain sentences "
                                         + "without markup"),
-                                "voice", field("string", "Optional: another Piper voice for this text, e.g. "
-                                        + "de_DE-ramona-low. It is fetched on first use; until then the usual "
-                                        + "voice speaks. Omit for the usual voice.")),
+                                "voice", field("string", "Optional: another voice for this text: a Piper voice "
+                                        + "such as de_DE-ramona-low (fetched on first use; until then the usual "
+                                        + "voice speaks), or a speaker of a generator the user has added, such "
+                                        + "as orpheus:Thomas or qwen:Serena (status lists them). Several "
+                                        + "separated by commas: the first that can speak does. Omit for the "
+                                        + "usual voice.")),
                         List.of("text"), args -> voices.speak(optionalString(args, "voice"), string(args, "text"))),
                 text("listen", "Open the user's microphone, wait until they have spoken and paused, and return "
                                 + "what they said as text (recognised locally). A short tone tells them when to "
