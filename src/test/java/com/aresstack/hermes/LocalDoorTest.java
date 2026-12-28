@@ -47,6 +47,9 @@ class LocalDoorTest {
         }, (max, wait, pause, cue) -> {
             listened.add(max + "/" + wait + "/" + pause + "/" + cue);
             return new LocalDoor.Heard("Guten Morgen", "");
+        }, () -> {
+            listened.add("stop");
+            return true;
         }, () -> "Stimme: bereit", secret));
         address = Files.readString(home.resolve("local-endpoint.txt"));
         token = Files.readString(home.resolve("local-token.txt"));
@@ -112,6 +115,15 @@ class LocalDoorTest {
         assertEquals(200, connection.getResponseCode());
         assertEquals("{\"text\":\"Guten Morgen\",\"note\":\"\"}", body(connection));
         assertEquals(List.of("80/20/800/false"), listened);
+    }
+
+    @Test
+    void aRunningRecordingCanBeEndedFromOutside() throws Exception {
+        HttpURLConnection connection = open("/listen/stop", "POST", token);
+
+        assertEquals(200, connection.getResponseCode());
+        assertEquals("Aufnahme beendet", body(connection));
+        assertEquals(List.of("stop"), listened);
     }
 
     @Test

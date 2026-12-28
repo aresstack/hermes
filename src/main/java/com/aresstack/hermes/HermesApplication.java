@@ -79,7 +79,7 @@ public final class HermesApplication {
             return new LocalDoor.Heard(heard.text(), heard.note());
         };
         RunningServer running = serve(config, tools.specifications(),
-                token -> new LocalDoor(voices::speak, listener, tools::describe, token));
+                token -> new LocalDoor(voices::speak, listener, ear::stop, tools::describe, token));
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("hermes-shutdown").unstarted(() -> {
             running.close();
             voices.close();

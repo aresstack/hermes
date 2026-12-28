@@ -26,6 +26,8 @@ import java.util.Map;
  *       each a voice of its own.</li>
  *   <li>{@code POST /local/listen?wait=&max=&pause=&cue=}: opens the microphone until the user has spoken and
  *       paused; answers {@code {"text": ..., "note": ...}}.</li>
+ *   <li>{@code POST /local/listen/stop}: ends the recording that is running at once, without waiting for the
+ *       pause; the waiting {@code /local/listen} then answers with what was said so far.</li>
  *   <li>{@code GET /local/status}: voice and recognition, as the status tool says it.</li>
  * </ul>
  *
@@ -56,12 +58,20 @@ public final class LocalDoor extends HttpServlet {
     private final Speaker speaker;
     private final Listener listener;
     private final java.util.function.Supplier<String> status;
+    private final java.util.function.BooleanSupplier stopListening;
     private final byte[] token;
 
     public LocalDoor(Speaker speaker, Listener listener, java.util.function.Supplier<String> status, String token) {
+        this(speaker, listener, () -> false, status, token);
+    }
+
+    /** @param stopListening ends the recording that is running and says whether there was one */
+    public LocalDoor(Speaker speaker, Listener listener, java.util.function.BooleanSupplier stopListening,
+                     java.util.function.Supplier<String> status, String token) {
         if (token == null || token.length() < 32) throw new IllegalArgumentException("The local token is too short");
         this.speaker = speaker;
         this.listener = listener;
+        this.stopListening = stopListening;
         this.status = status;
         this.token = token.getBytes(StandardCharsets.UTF_8);
     }
@@ -106,6 +116,8 @@ public final class LocalDoor extends HttpServlet {
                     response.setContentType("application/json; charset=utf-8");
                     response.getOutputStream().write(JSON.writeValueAsBytes(answer));
                 }
+                case "/listen/stop" -> plain(response, HttpServletResponse.SC_OK,
+                        stopListening.getAsBoolean() ? "Aufnahme beendet" : "Es lief keine Aufnahme");
                 default -> plain(response, HttpServletResponse.SC_NOT_FOUND, "Unknown path");
             }
         } catch (IllegalArgumentException | IllegalStateException unusable) {

@@ -27,6 +27,7 @@ into `Authorization: Bearer ...`.
 | --- | --- |
 | `POST /local/speak?voice=` | The body is the text, UTF-8. `voice` is optional: a Piper voice id such as `de_DE-ramona-low` for this utterance, so a program with several speakers gives each a voice of its own. Such a voice is fetched the first time it is asked for and keeps its own Piper program running; until it is on the machine, the usual voice speaks in its place and the answer says so. It may still be written while Hermes already speaks (a chunked upload): every sentence is spoken as soon as the space after its end has arrived. Answers when the last word has been spoken; closing the connection early drops what has not been said. |
 | `POST /local/listen?wait=&max=&pause=&cue=` | Opens the microphone until the user has spoken and paused. Answers `{"text": ..., "note": ...}`; `text` is empty when nobody spoke. |
+| `POST /local/listen/stop` | Ends the recording that is running at once, without waiting for the pause; the waiting `/local/listen` then answers with what was said so far. Answers whether a recording was running. |
 | `GET /local/status` | Voice, recognition and microphone, as the `status` tool reports them. |
 
 A request that came through a proxy (it carries `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Host` or `Via`) is
