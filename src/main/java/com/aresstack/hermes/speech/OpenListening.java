@@ -61,6 +61,7 @@ final class OpenListening implements AutoCloseable {
     private void read(Recogniser fast, int restMillis) {
         int read = 0;
         String last = "";
+        Interruption.Readings readings = new Interruption.Readings();
         try {
             while (!closed) {
                 Thread.sleep(restMillis);
@@ -81,7 +82,7 @@ final class OpenListening implements AutoCloseable {
                 boolean ownInIt = !gate.started() || gate.overOwnVoice() || own.sounding();
                 if (!gate.started()) {
                     // The voice is sounding: is somebody talking into it, with words of their own?
-                    if (!gate.worthALook() || !Interruption.of(heard, said).interrupts()) continue;
+                    if (!gate.worthALook() || !readings.next(heard, said).interrupts()) continue;
                     gate.bargeIn();
                     interrupt();
                     last = "";
