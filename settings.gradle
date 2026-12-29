@@ -1,1 +1,6 @@
 rootProject.name = 'hermes'
+
+// The library: ear and voice on the user's own machine. A program adds it and can hear and speak by itself.
+include 'hermes-speech'
+// The MCP service for an outside assistant (started by the AresStack webserver): an application of the library.
+include 'hermes-server'

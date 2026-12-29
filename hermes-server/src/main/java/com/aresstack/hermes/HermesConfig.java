@@ -1,5 +1,7 @@
 package com.aresstack.hermes;
 
+import com.aresstack.hermes.speech.Speech;
+
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
@@ -29,8 +31,11 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
                            String microphone,
                            String ollamaUrl, String orpheusModel, String qwenModel) {
 
-    /** The model the recogniser on the processor uses: the largest that still answers within seconds there. */
-    static final String PROCESSOR_MODEL = "small";
+    /** What of this the speech library needs: everything but the server settings. */
+    public Speech.Settings speech() {
+        return new Speech.Settings(home, voice, voiceEngine, voiceReference, whisperEngine, whisperModel, language,
+                microphone, ollamaUrl, orpheusModel, qwenModel);
+    }
 
     public static HermesConfig fromEnvironment() {
         return from(System.getenv(), Path.of(System.getProperty("user.home")));
@@ -70,31 +75,32 @@ public record HermesConfig(String host, int port, String publicOrigin, String ce
             requireHttps("PUBLIC_ORIGIN", publicOrigin);
             requireHttps("CENTRAL_OAUTH_ISSUER", issuer);
         }
-        String engine = setting(environment, "WHISPER_ENGINE", "gpu").toLowerCase(Locale.ROOT);
+        String engine = setting(environment, "WHISPER_ENGINE", Speech.Settings.WHISPER_ENGINE).toLowerCase(Locale.ROOT);
         if (!"gpu".equals(engine) && !"java".equals(engine)) {
             throw new IllegalArgumentException("WHISPER_ENGINE must be 'gpu' or 'java'.");
         }
         String home = setting(environment, "HERMES_HOME", null);
         String reference = setting(environment, "VOICE_REFERENCE", null);
-        String voiceEngine = setting(environment, "VOICE_ENGINE", "piper").toLowerCase(Locale.ROOT);
+        String voiceEngine = setting(environment, "VOICE_ENGINE", Speech.Settings.VOICE_ENGINE).toLowerCase(Locale.ROOT);
         if (!"piper".equals(voiceEngine) && !"chatterbox".equals(voiceEngine)) {
             throw new IllegalArgumentException("VOICE_ENGINE must be 'piper' or 'chatterbox'.");
         }
         return new HermesConfig(host, port, publicOrigin, issuer, securityMode, scope,
                 home == null ? userHome.resolve(".hermes") : Path.of(home),
-                setting(environment, "VOICE", "de_DE-thorsten-high"),
+                setting(environment, "VOICE", Speech.Settings.VOICE),
                 voiceEngine,
                 reference == null ? null : Path.of(reference),
                 engine,
                 // The largest model where the graphics card computes (about a second per answer on a current
                 // card); small on the processor, where a three-second sentence took about 5 s with small and about
                 // 40 s with large-v3-turbo (Ryzen 9 3900X, 24.12.2026).
-                setting(environment, "WHISPER_MODEL", "gpu".equals(engine) ? "large-v3" : PROCESSOR_MODEL),
-                setting(environment, "LANGUAGE", "de"),
+                setting(environment, "WHISPER_MODEL", "gpu".equals(engine) ? Speech.Settings.GPU_MODEL
+                        : Speech.Settings.PROCESSOR_MODEL),
+                setting(environment, "LANGUAGE", Speech.Settings.LANGUAGE),
                 setting(environment, "MICROPHONE", null),
-                ollama(setting(environment, "OLLAMA_URL", "http://127.0.0.1:11434")),
-                setting(environment, "ORPHEUS_MODEL", "hf.co/freddyaboulton/3b-de-ft-research_release-Q4_K_M-GGUF"),
-                setting(environment, "QWEN_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"));
+                ollama(setting(environment, "OLLAMA_URL", Speech.Settings.OLLAMA_URL)),
+                setting(environment, "ORPHEUS_MODEL", Speech.Settings.ORPHEUS_MODEL),
+                setting(environment, "QWEN_MODEL", Speech.Settings.QWEN_MODEL));
     }
 
     private static String setting(Map<String, String> environment, String name, String fallback) {

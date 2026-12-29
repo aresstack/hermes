@@ -16,9 +16,38 @@ looks at.
 
 Speech runs on the machine itself: nothing you say and nothing Hermes says is sent to a speech service.
 
-## For programs on the same computer
+## Two parts
 
-A program that runs as the same user can use ear and voice without MCP and OAuth, e.g. to let its user talk with
+| Module | What it is |
+| --- | --- |
+| `hermes-speech` | The library: ear and voice (Piper voices, the speech generators, Whisper, the open conversation). No HTTP, no MCP, no webserver. |
+| `hermes-server` | The MCP service for an outside assistant, started by the AresStack webserver. It is one application of the library and adds the desktop tools and the door for other programs. |
+
+## Speech inside your own program
+
+A Java program that wants to hear and speak takes `hermes-speech` and needs no service beside it:
+
+```java
+try (Speech speech = Speech.open()) {          // ~/.hermes, Hermes's usual settings; fetches and starts nothing
+    speech.warmUp();                           // optional: load ahead what is already on the machine
+    speech.voices().speak("de_DE-kerstin-low", "Guten Morgen.");
+    Ear.Heard heard = speech.ear().listen(40, 12, 1500, true);
+}
+```
+
+The voices are prepared with the first `voices()`, the recognition with the first `ear()`; what is missing on the
+machine is fetched then, in the background. `close()` ends the programs that compute voices and recognition.
+Every program that uses the library shares `~/.hermes`, so models and voices one of them fetched are there for
+the others; each keeps its own recogniser on the graphics card while it runs (about 3 GB).
+
+The program must run on Java 21 with `--enable-preview --add-modules=jdk.incubator.vector
+--enable-native-access=ALL-UNNAMED`, as the service does. `gradlew publishToMavenLocal` publishes
+`com.aresstack:hermes-speech`.
+
+## For programs on the same computer that are not Java
+
+A Java program takes the library (above). Any other program that runs as the same user can use ear and voice
+of the running service without MCP and OAuth, e.g. to let its user talk with
 its own assistant as on the phone. At every start Hermes writes the address of this door and a fresh token into
 its home folder: `local-endpoint.txt` (e.g. `http://127.0.0.1:8087/local`) and `local-token.txt`. The token goes
 into `Authorization: Bearer ...`.
@@ -77,7 +106,7 @@ whisper.cpp build (GitHub), its model (`ggerganov/whisper.cpp` on Hugging Face, 
 gradlew test bootJar
 ```
 
-produces `build/libs/hermes.jar`. Java 21 exactly: the DirectML library uses Java 21 preview features.
+produces `hermes-server/build/libs/hermes.jar`. Java 21 exactly: the DirectML library uses Java 21 preview features.
 
 ## Try it locally
 

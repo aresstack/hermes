@@ -1,0 +1,32 @@
+// Ear and voice on the user's own machine, for any Java program: Piper voices, the speech generators and Whisper.
+// Nothing here knows HTTP, MCP or the webserver; a program opens com.aresstack.hermes.speech.Speech and uses it.
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
+
+dependencies {
+    // Windows: stop the loudspeaker at once.
+    implementation 'net.java.dev.jna:jna-platform:5.15.0'
+    // Speech output: Piper voices on ONNX Runtime (sources taken over from enterprise-ai-client).
+    // 1.17.x on purpose: from 1.18 on ONNX Runtime needs msvcp140.dll 14.40+, but a JDK 21 loads its own older
+    // copy first (14.31 in Zulu 21.0.1 and 21.0.5), and creating the ONNX environment then crashes the JVM.
+    implementation 'com.microsoft.onnxruntime:onnxruntime:1.17.3'
+    implementation 'com.google.code.gson:gson:2.10.1'
+    // Speech input: Whisper on DirectML, as in Space Harvester.
+    implementation 'com.aresstack:directml-inference:0.3.2'
+    implementation 'com.aresstack:directml-whisper-audio:0.3.2'
+}
+
+java {
+    withSourcesJar()
+}
+
+// gradlew publishToMavenLocal puts com.aresstack:hermes-speech where another build on this machine finds it.
+publishing {
+    publications {
+        library(MavenPublication) {
+            from components.java
+        }
+    }
+}

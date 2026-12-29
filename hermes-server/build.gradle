@@ -1,0 +1,35 @@
+// The MCP service: lets an outside assistant see the desktop and talk with the user. It is one application of
+// the speech library; a program that only wants to hear and speak takes hermes-speech and needs no server.
+plugins {
+    id 'java'
+    id 'application'
+    id 'org.springframework.boot' version '3.5.7'
+}
+
+dependencies {
+    implementation project(':hermes-speech')
+    // Same server stack as Argos: official MCP SDK over Jetty, central OAuth through anauthentia.
+    implementation 'io.modelcontextprotocol.sdk:mcp:0.18.4'
+    implementation 'com.aresstack:anauthentia-jwt:0.1.0'
+    implementation 'org.eclipse.jetty:jetty-server:12.0.16'
+    implementation 'org.eclipse.jetty.ee10:jetty-ee10-servlet:12.0.16'
+    implementation 'org.slf4j:slf4j-simple:2.0.16'
+    // Windows: list and capture top-level windows.
+    implementation 'net.java.dev.jna:jna-platform:5.15.0'
+}
+
+application {
+    mainClass = 'com.aresstack.hermes.HermesApplication'
+    applicationDefaultJvmArgs = previewSwitches + ['--enable-native-access=ALL-UNNAMED']
+}
+
+// The managed webserver starts one executable JAR (services/hermes/application.jar).
+tasks.named('bootJar') {
+    archiveFileName = 'hermes.jar'
+    mainClass = application.mainClass.get()
+    layered { enabled = false }
+}
+
+tasks.named('jar') {
+    enabled = false
+}

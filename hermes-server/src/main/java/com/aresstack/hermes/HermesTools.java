@@ -1,8 +1,8 @@
 package com.aresstack.hermes;
 
 import com.aresstack.hermes.desktop.Desktop;
-import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
+import com.aresstack.hermes.speech.Speech;
 import com.aresstack.hermes.speech.Voices;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -27,13 +27,13 @@ final class HermesTools {
     private final Desktop desktop;
     private final Voices voices;
     private final Ear ear;
-    private final Downloads downloads;
+    private final Speech speech;
 
-    HermesTools(Desktop desktop, Voices voices, Ear ear, Downloads downloads) {
+    HermesTools(Desktop desktop, Speech speech) {
         this.desktop = desktop;
-        this.voices = voices;
-        this.ear = ear;
-        this.downloads = downloads;
+        this.speech = speech;
+        this.voices = speech.voices();
+        this.ear = speech.ear();
     }
 
     List<SyncToolSpecification> specifications() {
@@ -107,11 +107,7 @@ final class HermesTools {
     }
 
     private String status() {
-        String pending = downloads.describe();
-        return "Stimme: " + voices.describe()
-                + "\nSpracherkennung: " + ear.describe()
-                + "\nMikrofon: " + ear.microphone() + " (vorhanden: " + String.join("; ", Ear.microphones()) + ")"
-                + (pending.isEmpty() ? "" : "\nDownloads:\n" + pending);
+        return speech.describe();
     }
 
     // --- tool plumbing, as in Argos ---

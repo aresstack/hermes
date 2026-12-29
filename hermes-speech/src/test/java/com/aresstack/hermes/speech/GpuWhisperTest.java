@@ -81,4 +81,25 @@ class GpuWhisperTest {
         assertTrue(whisper.installed());
         assertTrue(whisper.describe().startsWith("large-v3 auf der Grafikkarte"));
     }
+
+    @Test
+    void leavesTheServerOfAnotherRunningProgramAlone(@TempDir Path folder) throws Exception {
+        // The note of a program that is alive (this test's own process stands in for it) while another one starts.
+        Path note = folder.resolve("server-" + ProcessHandle.current().pid() + ".pid");
+        Files.writeString(note, "999999999");
+
+        GpuWhisper.stopLeftOver(note, 1L);
+
+        assertTrue(Files.exists(note), "another running program's server is not a left-over");
+    }
+
+    @Test
+    void clearsTheNoteOfAProgramThatIsGone(@TempDir Path folder) throws Exception {
+        Path note = folder.resolve("server-999999999.pid");
+        Files.writeString(note, "999999998");
+
+        GpuWhisper.stopLeftOver(note, 1L);
+
+        assertFalse(Files.exists(note));
+    }
 }

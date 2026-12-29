@@ -49,8 +49,8 @@ try {
     Pop-Location
 }
 
-$built = Join-Path $project 'build\libs\hermes.jar'
-if (-not (Test-Path $built)) { throw 'Der Bau hat keine build\libs\hermes.jar hinterlassen.' }
+$built = Join-Path $project 'hermes-server\build\libs\hermes.jar'
+if (-not (Test-Path $built)) { throw 'Der Bau hat keine hermes-server\build\libs\hermes.jar hinterlassen.' }
 Write-Host "== Kopieren nach $jarTarget"
 try {
     Copy-Item $built $jarTarget -Force
