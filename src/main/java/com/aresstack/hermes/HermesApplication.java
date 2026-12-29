@@ -8,6 +8,7 @@ import com.aresstack.hermes.speech.NeuralVoice;
 import com.aresstack.hermes.speech.PiperProgram;
 import com.aresstack.hermes.speech.Pronunciation;
 import com.aresstack.hermes.speech.Voice;
+import com.aresstack.hermes.speech.Voices;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
@@ -51,8 +52,11 @@ public final class HermesApplication {
                 config.voiceReference(), downloads);
         PiperProgram piper = new PiperProgram(config.home(), config.home().resolve("voices")
                 .resolve(config.voice()).resolve(config.voice() + ".onnx"), downloads);
+        Pronunciation pronunciation = new Pronunciation(config.home().resolve("aussprache.txt"));
         Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural,
-                new Pronunciation(config.home().resolve("aussprache.txt")), piper, lifelike);
+                pronunciation, piper, lifelike);
+        // Further Piper voices a caller names for single utterances, each fetched when first asked for.
+        Voices voices = new Voices(config.home(), voice, downloads, pronunciation);
         piper.install();
         // The lifelike voice takes four gigabytes of graphics memory; load it only where it is asked for.
         if (lifelike) neural.warmUp();
@@ -68,17 +72,17 @@ public final class HermesApplication {
         ear.install();
         if (gpu != null) gpu.install();
 
-        HermesTools tools = new HermesTools(new Desktop(), voice, ear, downloads);
+        HermesTools tools = new HermesTools(new Desktop(), voices, ear, downloads);
         // Ear and voice for programs on this computer: speak text that is still being written, and listen.
         LocalDoor.Listener listener = (max, wait, pause, cue) -> {
             Ear.Heard heard = ear.listen(max, wait, pause, cue);
             return new LocalDoor.Heard(heard.text(), heard.note());
         };
         RunningServer running = serve(config, tools.specifications(),
-                token -> new LocalDoor(voice::speak, listener, tools::describe, token));
+                token -> new LocalDoor(voices::speak, listener, ear::stop, tools::describe, token));
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("hermes-shutdown").unstarted(() -> {
             running.close();
-            voice.close();
+            voices.close();
             if (gpu != null) gpu.close();
         }));
         System.out.println("Hermes ready: http://" + config.host() + ":" + running.port()

@@ -20,10 +20,14 @@ import java.util.Map;
  * that run as the same user on the same machine and cannot take part in that.
  *
  * <ul>
- *   <li>{@code POST /local/speak}: the body is the text, UTF-8, and may still be written while Hermes already
- *       speaks its first sentences (a chunked upload). Answers when the last word has been spoken.</li>
+ *   <li>{@code POST /local/speak?voice=}: the body is the text, UTF-8, and may still be written while Hermes
+ *       already speaks its first sentences (a chunked upload). Answers when the last word has been spoken.
+ *       {@code voice} is optional: a Piper voice id for this utterance, so a program with several speakers gives
+ *       each a voice of its own.</li>
  *   <li>{@code POST /local/listen?wait=&max=&pause=&cue=}: opens the microphone until the user has spoken and
  *       paused; answers {@code {"text": ..., "note": ...}}.</li>
+ *   <li>{@code POST /local/listen/stop}: ends the recording that is running at once, without waiting for the
+ *       pause; the waiting {@code /local/listen} then answers with what was said so far.</li>
  *   <li>{@code GET /local/status}: voice and recognition, as the status tool says it.</li>
  * </ul>
  *
@@ -36,7 +40,8 @@ public final class LocalDoor extends HttpServlet {
     /** Speaks text that may still be arriving; returns a line about what was spoken. */
     @FunctionalInterface
     public interface Speaker {
-        String speak(Reader text) throws Exception;
+        /** @param voice the voice the caller asked for (a Piper voice id), or null for the usual one */
+        String speak(String voice, Reader text) throws Exception;
     }
 
     /** Listens until the user has spoken and paused. */
@@ -53,12 +58,20 @@ public final class LocalDoor extends HttpServlet {
     private final Speaker speaker;
     private final Listener listener;
     private final java.util.function.Supplier<String> status;
+    private final java.util.function.BooleanSupplier stopListening;
     private final byte[] token;
 
     public LocalDoor(Speaker speaker, Listener listener, java.util.function.Supplier<String> status, String token) {
+        this(speaker, listener, () -> false, status, token);
+    }
+
+    /** @param stopListening ends the recording that is running and says whether there was one */
+    public LocalDoor(Speaker speaker, Listener listener, java.util.function.BooleanSupplier stopListening,
+                     java.util.function.Supplier<String> status, String token) {
         if (token == null || token.length() < 32) throw new IllegalArgumentException("The local token is too short");
         this.speaker = speaker;
         this.listener = listener;
+        this.stopListening = stopListening;
         this.status = status;
         this.token = token.getBytes(StandardCharsets.UTF_8);
     }
@@ -91,7 +104,7 @@ public final class LocalDoor extends HttpServlet {
             switch (path) {
                 case "/speak" -> {
                     request.setCharacterEncoding("UTF-8");
-                    plain(response, HttpServletResponse.SC_OK, speaker.speak(request.getReader()));
+                    plain(response, HttpServletResponse.SC_OK, speaker.speak(queried(request, "voice"), request.getReader()));
                 }
                 case "/listen" -> {
                     Heard heard = listener.listen(number(request, "max", 40, 5, 80), number(request, "wait", 12, 2, 60),
@@ -103,6 +116,8 @@ public final class LocalDoor extends HttpServlet {
                     response.setContentType("application/json; charset=utf-8");
                     response.getOutputStream().write(JSON.writeValueAsBytes(answer));
                 }
+                case "/listen/stop" -> plain(response, HttpServletResponse.SC_OK,
+                        stopListening.getAsBoolean() ? "Aufnahme beendet" : "Es lief keine Aufnahme");
                 default -> plain(response, HttpServletResponse.SC_NOT_FOUND, "Unknown path");
             }
         } catch (IllegalArgumentException | IllegalStateException unusable) {
@@ -131,6 +146,23 @@ public final class LocalDoor extends HttpServlet {
             return true;
         }
         return false;
+    }
+
+    /**
+     * A value from the address only. The servlet's own parameters would also read the body of a request that
+     * says nothing about its content, and the body is the text to speak.
+     */
+    private static String queried(HttpServletRequest request, String name) {
+        String query = request.getQueryString();
+        if (query == null) return null;
+        for (String pair : query.split("&")) {
+            int equals = pair.indexOf('=');
+            if (equals > 0 && pair.substring(0, equals).equals(name)) {
+                String value = java.net.URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8).strip();
+                return value.isEmpty() ? null : value;
+            }
+        }
+        return null;
     }
 
     private static int number(HttpServletRequest request, String name, int fallback, int least, int most) {

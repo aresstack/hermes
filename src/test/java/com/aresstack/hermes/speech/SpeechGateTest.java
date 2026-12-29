@@ -29,6 +29,26 @@ class SpeechGateTest {
     }
 
     @Test
+    void endingByHandDoesNotWaitForThePause() {
+        SpeechGate gate = new SpeechGate(1500, 12000, 40000);
+        feed(gate, QUIET, 400);
+        feed(gate, LOUD, 1000);
+        gate.end();
+
+        assertEquals(SpeechGate.Verdict.SPOKEN, gate.accept(LOUD, 20));
+    }
+
+    @Test
+    void endingByHandBeforeAnyoneSpokeLeavesNothingToRecognise() {
+        SpeechGate gate = new SpeechGate(1500, 12000, 40000);
+        feed(gate, QUIET, 400);
+        gate.end();
+
+        assertEquals(SpeechGate.Verdict.SILENT, gate.accept(QUIET, 20));
+        assertFalse(gate.started());
+    }
+
+    @Test
     void aShortBreathInsideTheAnswerDoesNotEndIt() {
         SpeechGate gate = new SpeechGate(1500, 12000, 40000);
         feed(gate, QUIET, 400);

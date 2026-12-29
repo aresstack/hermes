@@ -19,6 +19,7 @@ final class SpeechGate {
     private int elapsed;
     private int silent;
     private double loudest;
+    private volatile boolean ended;
 
     SpeechGate(int pauseMillis, int waitMillis, int maxMillis) {
         this.pauseMillis = pauseMillis;
@@ -28,6 +29,7 @@ final class SpeechGate {
 
     /** @param level root mean square of the frame, samples in [-1, 1] */
     Verdict accept(double level, int frameMillis) {
+        if (ended) return started ? Verdict.SPOKEN : Verdict.SILENT;
         elapsed += frameMillis;
         if (frames < FLOOR_FRAMES) {
             // The room's own noise, measured in the first moments, sets what counts as speech.
@@ -46,6 +48,14 @@ final class SpeechGate {
             return Verdict.SILENT;
         }
         return elapsed >= maxMillis ? Verdict.FULL : Verdict.CONTINUE;
+    }
+
+    /**
+     * The listener does not want to wait for the pause: the answer is over with the frame being recorded. What
+     * was said so far counts as the answer; called from another thread than the one that records.
+     */
+    void end() {
+        ended = true;
     }
 
     boolean started() {

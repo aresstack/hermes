@@ -120,12 +120,14 @@ public final class PiperProgram implements AutoCloseable {
         if (process != null && process.isAlive()) return;
         Path executable = executable();
         if (executable == null || !Files.isRegularFile(model)) throw new IOException("Piper ist nicht eingerichtet.");
-        Path output = programs.resolve("out");
+        // Several voices run side by side, each with its own program: keep their files apart.
+        String voice = model.getFileName().toString().replaceFirst("\\.onnx$", "");
+        Path output = programs.resolve("out").resolve(voice);
         Files.createDirectories(output);
         process = new ProcessBuilder(executable.toString(), "--model", model.toString(),
                 "--output_dir", output.toString(), "--json-input", "--quiet")
                 .directory(executable.getParent().toFile())
-                .redirectError(programs.resolve("piper.log").toFile()).start();
+                .redirectError(programs.resolve("piper-" + voice + ".log").toFile()).start();
         input = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.US_ASCII));
         BlockingQueue<String> lines = new LinkedBlockingQueue<>();
         written = lines;

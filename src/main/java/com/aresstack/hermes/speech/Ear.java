@@ -146,6 +146,9 @@ public final class Ear {
         }
     }
 
+    /** The gate of the recording that is running, for {@link #stop}; null while the microphone is closed. */
+    private volatile SpeechGate hearing;
+
     /**
      * @param maxSeconds  longest recording
      * @param waitSeconds how long to wait for the first word
@@ -160,7 +163,13 @@ public final class Ear {
         Mixer.Info device = device(microphone);
         if (cue) Loudspeaker.cue();
         SpeechGate gate = new SpeechGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
-        float[] audio = record(gate, device);
+        float[] audio;
+        hearing = gate;
+        try {
+            audio = record(gate, device);
+        } finally {
+            hearing = null;
+        }
         double seconds = audio.length / (double) RATE;
         if (!gate.started()) {
             // Say what the microphone delivered: a muted or wrong microphone looks exactly like a silent user.
@@ -197,6 +206,18 @@ public final class Ear {
             note += "Ersatzmodell " + name + "; " + label() + ": " + downloads.describe(label()) + ".";
         }
         return new Heard(text, seconds, name, note.strip());
+    }
+
+    /**
+     * Ends the recording that is running, without waiting for the speaker's pause: {@link #listen} then returns
+     * what was said so far. Does nothing when the microphone is not open.
+     *
+     * @return whether a recording was running
+     */
+    public boolean stop() {
+        SpeechGate gate = hearing;
+        if (gate != null) gate.end();
+        return gate != null;
     }
 
     /** The names of the microphones Windows offers, without opening one. */
