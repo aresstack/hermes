@@ -59,4 +59,18 @@ class HermesConfigTest {
     void portIsRequired() {
         assertThrows(IllegalArgumentException.class, () -> HermesConfig.from(Map.of("SECURITY_MODE", "none"), HOME));
     }
+
+    @Test
+    void theGeneratorsHaveDefaultsAndOllamaMustBeOnThisComputer() {
+        HermesConfig config = HermesConfig.from(Map.of("SERVER_PORT", "18099", "SECURITY_MODE", "none"), HOME);
+
+        assertEquals("http://127.0.0.1:11434", config.ollamaUrl());
+        assertEquals("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", config.qwenModel());
+        assertEquals("hf.co/freddyaboulton/3b-de-ft-research_release-Q4_K_M-GGUF", config.orpheusModel());
+        assertEquals("http://localhost:11500", HermesConfig.from(Map.of("SERVER_PORT", "18099",
+                "SECURITY_MODE", "none", "OLLAMA_URL", "http://localhost:11500/"), HOME).ollamaUrl());
+        // Sentences to be spoken go to that server.
+        assertThrows(IllegalArgumentException.class, () -> HermesConfig.from(Map.of("SERVER_PORT", "18099",
+                "SECURITY_MODE", "none", "OLLAMA_URL", "https://ollama.example.org"), HOME));
+    }
 }

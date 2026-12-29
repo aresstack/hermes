@@ -84,7 +84,25 @@ class LocalDoorTest {
         }, () -> {
             listened.add("stop");
             return true;
-        }, () -> "Stimme: bereit", secret));
+        }, () -> "Stimme: bereit", new LocalDoor.Generators() {
+            @Override
+            public String list() {
+                return "{\"generators\":[]}";
+            }
+
+            @Override
+            public String install(String generator) {
+                if (!"orpheus".equals(generator)) throw new IllegalArgumentException("Kein Sprachgenerator: " + generator);
+                listened.add("install " + generator);
+                return "Orpheus wird geladen";
+            }
+
+            @Override
+            public String cancel(String generator) {
+                listened.add("cancel " + generator);
+                return "abgebrochen";
+            }
+        }, secret));
         address = Files.readString(home.resolve("local-endpoint.txt"));
         token = Files.readString(home.resolve("local-token.txt"));
     }
@@ -257,5 +275,19 @@ class LocalDoorTest {
 
         assertEquals(200, connection.getResponseCode());
         assertEquals("Stimme: bereit", body(connection));
+    }
+
+    @Test
+    void theGeneratorsAreListedFetchedAndStoppedOnlyWithTheToken() throws Exception {
+        HttpURLConnection list = open("/voices", "GET", token);
+        assertEquals(200, list.getResponseCode());
+        assertEquals("{\"generators\":[]}", body(list));
+        assertTrue(list.getContentType().startsWith("application/json"));
+
+        assertEquals(401, open("/voices/install?generator=orpheus", "POST", null).getResponseCode());
+        assertEquals("Orpheus wird geladen", body(open("/voices/install?generator=orpheus", "POST", token)));
+        assertEquals("abgebrochen", body(open("/voices/cancel?generator=orpheus", "POST", token)));
+        assertEquals(409, open("/voices/install?generator=kokoro", "POST", token).getResponseCode());
+        assertTrue(listened.containsAll(List.of("install orpheus", "cancel orpheus")), listened.toString());
     }
 }

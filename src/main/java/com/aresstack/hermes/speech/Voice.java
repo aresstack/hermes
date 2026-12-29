@@ -291,6 +291,14 @@ public final class Voice implements AutoCloseable {
         return adapter.synthesize(id, null, sentence).wav();
     }
 
+    /**
+     * One sentence as WAV from this Piper voice alone, without the lifelike voice: what a speech generator falls
+     * back on when it fails in the middle of an utterance.
+     */
+    byte[] plain(String sentence) throws Exception {
+        return wav(spelled(sentence), new boolean[]{false}, new String[]{""});
+    }
+
     /** Short pieces keep the wait before the first sound small and stay inside the voice's token limit. */
     static List<String> sentences(String text) {
         List<String> sentences = new ArrayList<>();

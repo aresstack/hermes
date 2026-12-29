@@ -9,7 +9,7 @@ looks at.
 | --- | --- |
 | `windows` | Lists the open program windows: id, title, program, size. |
 | `screenshot` | A picture of one window (also when other windows cover it) or of the whole desktop. |
-| `speak` | Says a text through the loudspeakers with a local voice; `voice` names another Piper voice for this text. |
+| `speak` | Says a text through the loudspeakers with a local voice; `voice` names another Piper voice or a speaker of a speech generator (`orpheus:Thomas`, `qwen:Serena`) for this text. |
 | `listen` | Opens the microphone until you have spoken and paused, returns the text. |
 | `ask` | `speak` followed by `listen` in one call. |
 | `status` | Whether voice and speech recognition are ready, and how far model downloads are. |
@@ -25,10 +25,13 @@ into `Authorization: Bearer ...`.
 
 | Request | What it does |
 | --- | --- |
-| `POST /local/speak?voice=` | The body is the text, UTF-8. `voice` is optional: a Piper voice id such as `de_DE-ramona-low` for this utterance, so a program with several speakers gives each a voice of its own. Such a voice is fetched the first time it is asked for and keeps its own Piper program running; until it is on the machine, the usual voice speaks in its place and the answer says so. It may still be written while Hermes already speaks (a chunked upload): every sentence is spoken as soon as the space after its end has arrived. Answers when the last word has been spoken; closing the connection early drops what has not been said. |
+| `POST /local/speak?voice=` | The body is the text, UTF-8. `voice` is optional: a Piper voice id such as `de_DE-ramona-low` or a generator's speaker such as `orpheus:Thomas` for this utterance (several separated by commas: the first that can speak right now does, e.g. `qwen:Serena,de_DE-kerstin-low`), so a program with several speakers gives each a voice of its own. Such a voice is fetched the first time it is asked for and keeps its own Piper program running; until it is on the machine, the usual voice speaks in its place and the answer says so. It may still be written while Hermes already speaks (a chunked upload): every sentence is spoken as soon as the space after its end has arrived. Answers when the last word has been spoken; closing the connection early drops what has not been said. |
 | `POST /local/listen?wait=&max=&pause=&cue=&live=` | Opens the microphone until the user has spoken and paused. Answers `{"text": ..., "note": ...}`; `text` is empty when nobody spoke. With `live=true` the answer begins while the user still speaks and is one JSON object per line: `{"partial": ...}` with what has been understood so far (each replaces the one before and may correct it, about twice a second, only with the recognition on the graphics card), then the usual object as the last line, recognised anew from the whole recording; a failure after the first line is `{"error": ...}`. |
 | `POST /local/listen/stop` | Ends the recording that is running at once, without waiting for the pause; the waiting `/local/listen` then answers with what was said so far. Answers whether a recording was running. |
 | `GET /local/status` | Voice, recognition and microphone, as the `status` tool reports them. |
+| `GET /local/voices` | The speech generators beyond Piper as JSON: per generator its `voices` (the names to pass as `voice`), `download` and `graphicsMemory` (what adding it costs), `licence`, `state` (`missing`, `loading`, `installed`, `ready`) and `steps` with `done`/`total` bytes of a running download. |
+| `POST /local/voices/install?generator=` | Fetches a generator's runtime and model because the user asked for it (`orpheus` or `qwen`). Answers at once; `GET /local/voices` shows the progress. |
+| `POST /local/voices/cancel?generator=` | Stops that. What is complete stays, a later install continues. |
 
 A request that came through a proxy (it carries `X-Forwarded-For`, `Forwarded`, `X-Forwarded-Host` or `Via`) is
 refused with 403 whatever token it carries, so the door cannot be reached through the webserver in front of
@@ -85,6 +88,20 @@ tools\call.ps1 speak "text=Hallo."
 tools\call.ps1 listen
 ```
 
+## Update a running installation (Windows)
+
+`tools\update.ps1` fetches the newest `main`, builds the JAR and copies it to where the webserver runs it:
+
+```powershell
+tools\update.ps1 -Target C:\AresStack\services\hermes   # first time; the folder is remembered
+tools\update.ps1                                         # every time after that
+```
+
+`-Target` is the folder (`application.jar` is written into it) or the JAR file itself; it is remembered in
+`%USERPROFILE%\.hermes\update-target.txt`, and `HERMES_TARGET` works too. `-Branch <name>` fetches another branch,
+`-NoFetch` builds the folder as it is. Stop Hermes in the webserver first when the copy is refused (a running
+Hermes holds its JAR), and start it again afterwards.
+
 ## Run under the AresStack webserver
 
 Add a site with a managed application, as for Argos:
@@ -101,7 +118,7 @@ Add a site with a managed application, as for Argos:
 | `SECURITY_MODE` | `central-oauth` |
 | Health path | `/health` |
 
-Optional: `VOICE` (Piper voice id of the usual voice; callers may name others per utterance), `VOICE_ENGINE` (`piper`, default, or `chatterbox`), `VOICE_REFERENCE` (a
+Optional: `VOICE` (Piper voice id of the usual voice; callers may name others per utterance), `VOICE_ENGINE` (`piper`, default, or `chatterbox`), `VOICE_REFERENCE` (a Speech generators: `OLLAMA_URL` (default `http://127.0.0.1:11434`, must be on this computer), `ORPHEUS_MODEL` (Orpheus' name in Ollama, default `hf.co/freddyaboulton/3b-de-ft-research_release-Q4_K_M-GGUF`; `hf.co/lex-au/Orpheus-3b-German-FT-Q8_0.gguf` is the larger one), `QWEN_MODEL` (default `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`; `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` is the smaller one).
 recording whose speaker Chatterbox imitates), `WHISPER_ENGINE` (`gpu`, default, or `java`), `WHISPER_MODEL` (default
 `large-v3` on the graphics card, `small` on the processor), `LANGUAGE` (default `de`), `MICROPHONE` (part of a microphone's name; default is the Windows default device, `status` lists the names),
 `HERMES_HOME` (default `~/.hermes`).
@@ -117,3 +134,25 @@ has no desktop to photograph, no microphone and no loudspeakers.
   the moment it opens. A program that holds a conversation through the local door opens it once per turn of the
   user, not for the whole conversation.
 - Hermes looks and talks. It does not click, type or change anything in the programs it shows.
+
+## Speech generators: Orpheus and Qwen3-TTS
+
+Piper is the voice for every day: small, on the processor, there at once. Two larger models on the graphics card
+sound more alive. They are **not fetched by Hermes on its own**: a program offers them to its user
+(`GET /local/voices`) and Hermes fetches one when the user asks (`POST /local/voices/install`). A caller names a
+speaker as `<generator>:<speaker>`. Until a generator is on the machine and loaded, and whenever it fails, a Piper
+voice speaks: the one named after it (`qwen:Serena,de_DE-kerstin-low`), otherwise the usual one; the answer says so.
+
+| Generator | Speakers | Runs on | Fetched | Graphics memory (estimate) |
+|---|---|---|---|---|
+| `orpheus`: Orpheus 3B, German version (Canopy Labs, Apache 2.0) | Thomas, Max, Jana | Ollama on this computer writes the sound codes; Hermes turns them into sound with the SNAC decoder (MIT) on ONNX Runtime, no Python | model through Ollama (about 2.4 GB as Q4, 4 GB as Q8), decoder from Hugging Face (about 50 MB) | 3.5 GB (Q4), 5 GB (Q8) |
+| `qwen`: Qwen3-TTS CustomVoice (Alibaba Qwen, Apache 2.0) | Serena, Vivian, Sohee, Ono_Anna, Ryan, Aiden, Uncle_Fu, Dylan, Eric | a Python server Hermes starts, with [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT) on PyTorch for CUDA 12.8 | environment into `~/.hermes/qwen` (about 3 GB; uv, its cache and Python are shared with Chatterbox's `~/.hermes/tts`), model file by file from Hugging Face (about 4.5 GB, 2.5 GB for 0.6B) | 4.5 GB (1.7B), 3 GB (0.6B) |
+
+Orpheus needs a running [Ollama](https://ollama.com); Hermes does not install it. Ollama unloads the model by itself
+when it has not been used for 15 minutes. The Qwen speakers are native speakers of Chinese, English, Japanese and
+Korean who also speak German; the German Orpheus speakers are German.
+
+**State: untested on a real machine.** The parts that need no model are covered by tests (who speaks when, the
+token layout of Orpheus, the calls to Ollama and Hugging Face, the door). That Ollama hands out Orpheus' sound
+tokens as text, that the SNAC decoder file loads in ONNX Runtime 1.17, that the Python packages resolve on Windows
+and what the two cost in graphics memory and time to the first sound beside Whisper is still to be measured.
