@@ -29,6 +29,7 @@ class LocalDoorTest {
     private final List<String> listened = new ArrayList<>();
     private final java.util.concurrent.CountDownLatch heardSoFar = new java.util.concurrent.CountDownLatch(1);
     private final java.util.concurrent.CountDownLatch readSoFar = new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.CountDownLatch followed = new java.util.concurrent.CountDownLatch(1);
 
     @BeforeEach
     void start() throws Exception {
@@ -39,13 +40,27 @@ class LocalDoorTest {
         // As in production, with OAuth on the MCP root: the door must not be behind that check, it has its own.
         HermesConfig config = HermesConfig.from(Map.of("SERVER_PORT", String.valueOf(free), "HERMES_HOME", home.toString(),
                 "PUBLIC_ORIGIN", "https://hermes.example.org", "CENTRAL_OAUTH_ISSUER", "https://login.example.org"), home);
-        running = HermesApplication.serve(config, List.of(), secret -> new LocalDoor((voice, text) -> {
-            StringBuilder all = new StringBuilder();
-            char[] chunk = new char[64];
-            int read;
-            while ((read = text.read(chunk)) >= 0) all.append(chunk, 0, read);
-            spoken.add((voice == null ? "" : voice + ": ") + all);
-            return "Gesprochen: 1 Satz";
+        running = HermesApplication.serve(config, List.of(), secret -> new LocalDoor(new LocalDoor.Speaker() {
+            @Override
+            public String speak(String voice, java.io.Reader text) throws Exception {
+                StringBuilder all = new StringBuilder();
+                char[] chunk = new char[64];
+                int read;
+                while ((read = text.read(chunk)) >= 0) all.append(chunk, 0, read);
+                spoken.add((voice == null ? "" : voice + ": ") + all);
+                return "Gesprochen: 1 Satz";
+            }
+
+            @Override
+            public String speak(String voice, java.io.Reader text, java.util.function.Consumer<String> saying)
+                    throws Exception {
+                String answer = speak(voice, text);
+                saying.accept("Die Zinsen bleiben.");
+                // The voice is still in its first sentence until the follower has read where it is.
+                if (!followed.await(5, java.util.concurrent.TimeUnit.SECONDS)) return "zu spät";
+                saying.accept("Für jetzt.");
+                return answer;
+            }
         }, new LocalDoor.Listener() {
             @Override
             public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue) {
@@ -112,6 +127,45 @@ class LocalDoorTest {
         assertEquals(200, connection.getResponseCode());
         assertEquals("Gesprochen: 1 Satz", body(connection));
         assertEquals(List.of("Die Zinsen bleiben, wie sie sind. Für jetzt."), spoken);
+    }
+
+    @Test
+    void whoFollowsANamedUtteranceLearnsEachSentenceWhenItStartsToSound() throws Exception {
+        // The follower may come before the utterance: it then waits for its first sentence.
+        HttpURLConnection follower = open("/speak/marks?id=utterance-1", "GET", token);
+        assertEquals(200, follower.getResponseCode());
+        var lines = new java.io.BufferedReader(new java.io.InputStreamReader(follower.getInputStream(), StandardCharsets.UTF_8));
+        java.util.concurrent.CompletableFuture<String> answer = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                HttpURLConnection connection = open("/speak?marks=utterance-1", "POST", token);
+                connection.setDoOutput(true);
+                try (OutputStream out = connection.getOutputStream()) {
+                    out.write("Die Zinsen bleiben. Für jetzt.".getBytes(StandardCharsets.UTF_8));
+                }
+                return connection.getResponseCode() + " " + body(connection);
+            } catch (Exception failed) {
+                return failed.toString();
+            }
+        });
+
+        assertEquals("{\"saying\":\"Die Zinsen bleiben.\"}", lines.readLine());
+        assertFalse(answer.isDone(), "the place is told while the voice still speaks");
+        followed.countDown();
+        assertEquals("{\"saying\":\"Für jetzt.\"}", lines.readLine());
+        assertEquals(null, lines.readLine(), "the utterance is over, and so is following it");
+        assertEquals("200 Gesprochen: 1 Satz", answer.get(5, java.util.concurrent.TimeUnit.SECONDS));
+    }
+
+    @Test
+    void anUtteranceNobodyFollowsIsSpokenAsEver() throws Exception {
+        followed.countDown();
+        HttpURLConnection connection = open("/speak?marks=utterance-2", "POST", token);
+        connection.setDoOutput(true);
+        try (OutputStream out = connection.getOutputStream()) {
+            out.write("Guten Abend.".getBytes(StandardCharsets.UTF_8));
+        }
+        assertEquals(200, connection.getResponseCode());
+        assertEquals(400, open("/speak/marks?id=..", "GET", token).getResponseCode());
     }
 
     @Test

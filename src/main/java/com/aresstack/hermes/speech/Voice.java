@@ -149,6 +149,21 @@ public final class Voice implements AutoCloseable {
      * When the text breaks off (the writer went away), what has not been said yet is dropped.
      */
     public synchronized String speak(java.io.Reader arriving) throws Exception {
+        return speak(arriving, null);
+    }
+
+    /** One sentence on its way to the loudspeaker: as it was written, and its sound once computed. */
+    private record Piece(String sentence, java.util.concurrent.Future<byte[]> sound) {
+    }
+
+    /**
+     * As {@link #speak(java.io.Reader)}, and tells which sentence is beginning to sound, so a program that shows
+     * the text can mark where the voice is.
+     *
+     * @param saying told every sentence, as it was written, at the moment it starts to play; or null
+     */
+    public synchronized String speak(java.io.Reader arriving, java.util.function.Consumer<String> saying)
+            throws Exception {
         boolean lifelike = preferLifelike && neural != null && neural.ready();
         if (!lifelike && !installed()) {
             install();
@@ -164,16 +179,23 @@ public final class Voice implements AutoCloseable {
             thread.setDaemon(true);
             return thread;
         });
-        java.util.concurrent.BlockingQueue<java.util.concurrent.Future<byte[]>> computed =
-                new java.util.concurrent.LinkedBlockingQueue<>();
-        java.util.concurrent.Future<byte[]> end = java.util.concurrent.CompletableFuture.completedFuture(new byte[0]);
+        java.util.concurrent.BlockingQueue<Piece> computed = new java.util.concurrent.LinkedBlockingQueue<>();
+        Piece end = new Piece("", java.util.concurrent.CompletableFuture.completedFuture(new byte[0]));
         java.util.concurrent.atomic.AtomicReference<Exception> failure = new java.util.concurrent.atomic.AtomicReference<>();
         Thread player = new Thread(() -> {
             try {
                 while (true) {
-                    java.util.concurrent.Future<byte[]> next = computed.take();
+                    Piece next = computed.take();
                     if (next == end) return;
-                    Loudspeaker.play(Loudspeaker.loud(next.get()));
+                    byte[] sound = Loudspeaker.loud(next.sound().get());
+                    if (saying != null) {
+                        try {
+                            saying.accept(next.sentence());
+                        } catch (RuntimeException nobodyListens) {
+                            // Marking the place is a courtesy; the voice goes on.
+                        }
+                    }
+                    Loudspeaker.play(sound);
                 }
             } catch (Exception failed) {
                 failure.set(failed.getCause() instanceof Exception cause ? cause : failed);
@@ -189,12 +211,12 @@ public final class Voice implements AutoCloseable {
             while (failure.get() == null && (read = arriving.read(chunk)) >= 0) {
                 waiting.append(chunk, 0, read);
                 for (String sentence : complete(waiting)) {
-                    computed.add(ahead.submit(() -> wav(spelled(sentence), stillLifelike, note)));
+                    computed.add(new Piece(sentence, ahead.submit(() -> wav(spelled(sentence), stillLifelike, note))));
                     spoken++;
                 }
             }
             for (String sentence : sentences(waiting.toString())) {
-                computed.add(ahead.submit(() -> wav(spelled(sentence), stillLifelike, note)));
+                computed.add(new Piece(sentence, ahead.submit(() -> wav(spelled(sentence), stillLifelike, note))));
                 spoken++;
             }
         } catch (java.io.IOException brokenOff) {

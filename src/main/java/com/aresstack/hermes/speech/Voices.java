@@ -61,9 +61,14 @@ public final class Voices implements AutoCloseable {
 
     /** Speaks text that is still being written, as {@link Voice#speak(Reader)} does. */
     public String speak(String voice, Reader arriving) throws Exception {
+        return speak(voice, arriving, null);
+    }
+
+    /** As above; {@code saying} is told every sentence when it starts to sound. */
+    public String speak(String voice, Reader arriving, java.util.function.Consumer<String> saying) throws Exception {
         synchronized (turn) {
             Voice speaker = speaker(voice);
-            return speaker.speak(arriving) + standIn(voice, speaker);
+            return speaker.speak(arriving, saying) + standIn(voice, speaker);
         }
     }
 
