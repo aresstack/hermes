@@ -148,6 +148,21 @@ class VoicesTest {
     }
 
     @Test
+    void aGeneratorsSpeakerTellsWhichSentenceBeginsToSound() throws Exception {
+        Fake orpheus = new Fake();
+        orpheus.installed = true;
+        orpheus.ready = true;
+        try (Voices voices = new Voices(voice("de_DE-thorsten-high"), this::voice).with(orpheus)) {
+            heard(voices);
+            java.util.List<String> marked = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+            voices.speak("orpheus:Jana", new java.io.StringReader("Der Dax steigt. Die Rendite fällt."), marked::add);
+
+            assertEquals(java.util.List.of("Der Dax steigt.", "Die Rendite fällt."), marked);
+        }
+    }
+
+    @Test
     void ofSeveralNamesTheFirstThatCanSpeakDoes() throws Exception {
         onTheMachine("de_DE-kerstin-low");
         Fake orpheus = new Fake();

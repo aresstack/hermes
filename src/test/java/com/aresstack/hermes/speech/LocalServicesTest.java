@@ -177,4 +177,29 @@ class LocalServicesTest {
         assertEquals("nicht auf dem Rechner", orpheus.describe());
         orpheus.close();
     }
+
+    @Test
+    void withoutOllamaOrpheusFetchesNothingAndSaysWhatIsMissing() throws Exception {
+        int free;
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            free = socket.getLocalPort();
+        }
+        Downloads downloads = new Downloads();
+        OrpheusVoice orpheus = new OrpheusVoice(folder, "http://127.0.0.1:" + free, "hf.co/someone/Orpheus", downloads);
+
+        orpheus.install();
+        Downloads.State state = null;
+        for (int tries = 0; tries < 100; tries++) {
+            state = downloads.state(orpheus.modelLabel());
+            if (state != null && state.error() != null) break;
+            Thread.sleep(50);
+        }
+
+        assertEquals(true, state != null && state.error() != null, "the failure is reported");
+        assertEquals(true, state.error().startsWith("Ollama läuft nicht auf diesem Rechner"), state.error());
+        assertEquals(true, state.error().contains("ollama.com"), state.error());
+        assertEquals(null, downloads.state(orpheus.decoderLabel()), "the decoder is not fetched for nothing");
+        assertFalse(orpheus.installed());
+        orpheus.close();
+    }
 }

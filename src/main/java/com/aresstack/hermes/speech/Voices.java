@@ -88,9 +88,14 @@ public final class Voices implements AutoCloseable {
 
     /** Speaks text that is still being written, as {@link Voice#speak(Reader)} does. */
     public String speak(String voice, Reader arriving) throws Exception {
+        return speak(voice, arriving, null);
+    }
+
+    /** As above; {@code saying} is told every sentence when it starts to sound. */
+    public String speak(String voice, Reader arriving, java.util.function.Consumer<String> saying) throws Exception {
         synchronized (turn) {
             Choice choice = choose(voice);
-            if (choice.generator() == null) return choice.piper().speak(arriving) + choice.note();
+            if (choice.generator() == null) return choice.piper().speak(arriving, saying) + choice.note();
             Generator generator = choice.generator();
             Voice piper = choice.piper();
             boolean[] failed = {false};
@@ -108,7 +113,7 @@ public final class Voices implements AutoCloseable {
                 }
                 return piper.plain(sentence);
             };
-            return Utterance.speak(arriving, sound, player) + note[0];
+            return Utterance.speak(arriving, sound, player, saying) + note[0];
         }
     }
 

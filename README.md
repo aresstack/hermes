@@ -26,7 +26,7 @@ into `Authorization: Bearer ...`.
 | Request | What it does |
 | --- | --- |
 | `POST /local/speak?voice=` | The body is the text, UTF-8. `voice` is optional: a Piper voice id such as `de_DE-ramona-low` or a generator's speaker such as `orpheus:Thomas` for this utterance (several separated by commas: the first that can speak right now does, e.g. `qwen:Serena,de_DE-kerstin-low`), so a program with several speakers gives each a voice of its own. Such a voice is fetched the first time it is asked for and keeps its own Piper program running; until it is on the machine, the usual voice speaks in its place and the answer says so. It may still be written while Hermes already speaks (a chunked upload): every sentence is spoken as soon as the space after its end has arrived. Answers when the last word has been spoken; closing the connection early drops what has not been said. |
-| `POST /local/listen?wait=&max=&pause=&cue=` | Opens the microphone until the user has spoken and paused. Answers `{"text": ..., "note": ...}`; `text` is empty when nobody spoke. |
+| `POST /local/listen?wait=&max=&pause=&cue=&live=` | Opens the microphone until the user has spoken and paused. Answers `{"text": ..., "note": ...}`; `text` is empty when nobody spoke. With `live=true` the answer begins while the user still speaks and is one JSON object per line: `{"partial": ...}` with what has been understood so far (each replaces the one before and may correct it, about twice a second, only with the recognition on the graphics card), then the usual object as the last line, recognised anew from the whole recording; a failure after the first line is `{"error": ...}`. |
 | `POST /local/listen/stop` | Ends the recording that is running at once, without waiting for the pause; the waiting `/local/listen` then answers with what was said so far. Answers whether a recording was running. |
 | `GET /local/status` | Voice, recognition and microphone, as the `status` tool reports them. |
 | `GET /local/voices` | The speech generators beyond Piper as JSON: per generator its `voices` (the names to pass as `voice`), `download` and `graphicsMemory` (what adding it costs), `licence`, `state` (`missing`, `loading`, `installed`, `ready`) and `steps` with `done`/`total` bytes of a running download. |
@@ -87,6 +87,20 @@ tools\call.ps1 screenshot window=AiTrader   # writes build\call\screenshot.png
 tools\call.ps1 speak "text=Hallo."
 tools\call.ps1 listen
 ```
+
+## Update a running installation (Windows)
+
+`tools\update.ps1` fetches the newest `main`, builds the JAR and copies it to where the webserver runs it:
+
+```powershell
+tools\update.ps1 -Target C:\AresStack\services\hermes   # first time; the folder is remembered
+tools\update.ps1                                         # every time after that
+```
+
+`-Target` is the folder (`application.jar` is written into it) or the JAR file itself; it is remembered in
+`%USERPROFILE%\.hermes\update-target.txt`, and `HERMES_TARGET` works too. `-Branch <name>` fetches another branch,
+`-NoFetch` builds the folder as it is. Stop Hermes in the webserver first when the copy is refused (a running
+Hermes holds its JAR), and start it again afterwards.
 
 ## Run under the AresStack webserver
 

@@ -114,17 +114,23 @@ public final class OrpheusVoice implements Generator {
         worker.start();
     }
 
+    /** What the user reads when Ollama does not answer: what is missing and what to do. */
+    static final String MISSING_OLLAMA = "Ollama läuft nicht auf diesem Rechner (%s). Orpheus braucht das Programm "
+            + "Ollama: von ollama.com installieren, starten und dann noch einmal laden";
+
     @Override
     public void install() {
         downloads.begin(modelLabel());
         Thread worker = new Thread(() -> {
             try {
+                // Ollama first: without it nothing here can speak, so nothing is fetched for nothing.
+                boolean there = ollama.has(model);
                 if (!downloads.fetchNow(decoderLabel(), List.of(new Downloads.File(URI.create(DECODER), decoderFile)))) {
                     downloads.fail(modelLabel(), "der Tondecoder fehlt noch");
                     return;
                 }
                 long[] last = {0};
-                if (!ollama.has(model)) {
+                if (!there) {
                     ollama.pull(model, (done, total) -> {
                         last[0] = done;
                         downloads.progress(modelLabel(), done, total <= 0 ? -1 : total);
@@ -134,7 +140,7 @@ public final class OrpheusVoice implements Generator {
                 downloads.finished(modelLabel(), last[0]);
                 warmUp();
             } catch (java.net.ConnectException | java.net.http.HttpTimeoutException unreachable) {
-                downloads.fail(modelLabel(), "Ollama ist unter " + ollama.origin() + " nicht erreichbar");
+                downloads.fail(modelLabel(), MISSING_OLLAMA.formatted(ollama.origin()));
             } catch (IOException failed) {
                 downloads.fail(modelLabel(), failed.getMessage() == null ? failed.toString() : failed.getMessage());
             } catch (InterruptedException interrupted) {

@@ -46,21 +46,41 @@ final class Utterance {
      * @throws IllegalArgumentException when there was no text
      */
     static String speak(Reader arriving, Sound sound, Player player) throws Exception {
+        return speak(arriving, sound, player, null);
+    }
+
+    /** One sentence on its way to the loudspeaker: as it was written, and its sound once computed. */
+    private record Piece(String sentence, Future<byte[]> sound) {
+    }
+
+    /**
+     * As above; {@code saying} is told every sentence, as it was written, at the moment it starts to play.
+     */
+    static String speak(Reader arriving, Sound sound, Player player, java.util.function.Consumer<String> saying)
+            throws Exception {
         long started = System.nanoTime();
         ExecutorService ahead = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "hermes-generator-ahead");
             thread.setDaemon(true);
             return thread;
         });
-        BlockingQueue<Future<byte[]>> computed = new LinkedBlockingQueue<>();
-        Future<byte[]> end = CompletableFuture.completedFuture(new byte[0]);
+        BlockingQueue<Piece> computed = new LinkedBlockingQueue<>();
+        Piece end = new Piece("", CompletableFuture.completedFuture(new byte[0]));
         AtomicReference<Exception> failure = new AtomicReference<>();
         Thread playing = new Thread(() -> {
             try {
                 while (true) {
-                    Future<byte[]> next = computed.take();
+                    Piece next = computed.take();
                     if (next == end) return;
-                    player.play(next.get());
+                    byte[] wav = next.sound().get();
+                    if (saying != null) {
+                        try {
+                            saying.accept(next.sentence());
+                        } catch (RuntimeException nobodyListens) {
+                            // Marking the place is a courtesy; the voice goes on.
+                        }
+                    }
+                    player.play(wav);
                 }
             } catch (ExecutionException failed) {
                 failure.set(failed.getCause() instanceof Exception cause ? cause : failed);
@@ -78,13 +98,13 @@ final class Utterance {
             while (failure.get() == null && (read = arriving.read(chunk)) >= 0) {
                 waiting.append(chunk, 0, read);
                 for (String sentence : Voice.complete(waiting)) {
-                    computed.add(ahead.submit(() -> sound.of(sentence)));
+                    computed.add(new Piece(sentence, ahead.submit(() -> sound.of(sentence))));
                     spoken++;
                 }
             }
             List<String> rest = Voice.sentences(waiting.toString());
             for (String sentence : rest) {
-                computed.add(ahead.submit(() -> sound.of(sentence)));
+                computed.add(new Piece(sentence, ahead.submit(() -> sound.of(sentence))));
                 spoken++;
             }
         } catch (IOException brokenOff) {
