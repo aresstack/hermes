@@ -58,9 +58,12 @@ final class LiveText implements AutoCloseable {
         reader.start();
     }
 
-    /** Whisper's remarks about sound that is not speech, such as {@code [BLANK_AUDIO]} or {@code (Musik)}, are no text. */
+    /**
+     * Whisper's remarks about sound that is not speech, such as {@code [BLANK_AUDIO]} or {@code (Musik)}, are no
+     * text, also when the closing bracket was cut off.
+     */
     static String shown(String text) {
-        String line = text == null ? "" : text.replaceAll("\\[[^\\]]*\\]|\\([^)]*\\)", " ").replaceAll("\\s+", " ").strip();
+        String line = text == null ? "" : text.replaceAll("\\[[^\\]]*(\\]|$)|\\([^)]*(\\)|$)", " ").replaceAll("\\s+", " ").strip();
         return line;
     }
 

@@ -33,6 +33,12 @@ public final class Voices implements AutoCloseable {
     private final Map<String, Generator> generators = new java.util.LinkedHashMap<>();
     /** Where the generators' sound goes; the loudspeaker, except in tests. */
     Utterance.Player player = Utterance.LOUDSPEAKER;
+    private final OwnVoice own = new OwnVoice();
+
+    /** What is being said right now, for an ear that listens meanwhile. */
+    public OwnVoice own() {
+        return own;
+    }
 
     /**
      * @param home          Hermes's folder; voices lie under {@code voices}, Piper's program under {@code piper}
@@ -94,6 +100,20 @@ public final class Voices implements AutoCloseable {
     /** As above; {@code saying} is told every sentence when it starts to sound. */
     public String speak(String voice, Reader arriving, java.util.function.Consumer<String> saying) throws Exception {
         synchronized (turn) {
+            own.begins();
+            try {
+                return utter(voice, arriving, sentence -> {
+                    own.saying(sentence);
+                    if (saying != null) saying.accept(sentence);
+                });
+            } finally {
+                own.ends();
+            }
+        }
+    }
+
+    private String utter(String voice, Reader arriving, java.util.function.Consumer<String> saying) throws Exception {
+        {
             Choice choice = choose(voice);
             if (choice.generator() == null) return choice.piper().speak(arriving, saying) + choice.note();
             Generator generator = choice.generator();

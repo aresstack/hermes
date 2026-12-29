@@ -121,7 +121,8 @@ public final class Voice implements AutoCloseable {
         });
         try {
             java.util.concurrent.Future<byte[]> next = ahead.submit(() -> wav(sentences.get(0), stillLifelike, note));
-            for (int i = 0; i < sentences.size(); i++) {
+            int stops = Loudspeaker.stops();
+            for (int i = 0; i < sentences.size() && Loudspeaker.stops() == stops; i++) {
                 byte[] wav;
                 try {
                     wav = next.get();
@@ -182,12 +183,16 @@ public final class Voice implements AutoCloseable {
         java.util.concurrent.BlockingQueue<Piece> computed = new java.util.concurrent.LinkedBlockingQueue<>();
         Piece end = new Piece("", java.util.concurrent.CompletableFuture.completedFuture(new byte[0]));
         java.util.concurrent.atomic.AtomicReference<Exception> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        // Somebody silenced the loudspeaker, e.g. because the user began to speak: the rest is not said.
+        int stops = Loudspeaker.stops();
         Thread player = new Thread(() -> {
             try {
                 while (true) {
                     Piece next = computed.take();
                     if (next == end) return;
+                    if (Loudspeaker.stops() != stops) continue;
                     byte[] sound = Loudspeaker.loud(next.sound().get());
+                    if (Loudspeaker.stops() != stops) continue;
                     if (saying != null) {
                         try {
                             saying.accept(next.sentence());
@@ -208,19 +213,22 @@ public final class Voice implements AutoCloseable {
             StringBuilder waiting = new StringBuilder();
             char[] chunk = new char[512];
             int read;
-            while (failure.get() == null && (read = arriving.read(chunk)) >= 0) {
+            while (failure.get() == null && Loudspeaker.stops() == stops && (read = arriving.read(chunk)) >= 0) {
                 waiting.append(chunk, 0, read);
                 for (String sentence : complete(waiting)) {
                     computed.add(new Piece(sentence, ahead.submit(() -> wav(spelled(sentence), stillLifelike, note))));
                     spoken++;
                 }
             }
+            if (Loudspeaker.stops() != stops) waiting.setLength(0);
             for (String sentence : sentences(waiting.toString())) {
                 computed.add(new Piece(sentence, ahead.submit(() -> wav(spelled(sentence), stillLifelike, note))));
                 spoken++;
             }
         } catch (java.io.IOException brokenOff) {
+            // The writer went away, e.g. because its user hung up: not one more word.
             computed.clear();
+            Loudspeaker.stop();
             throw brokenOff;
         } finally {
             computed.add(end);
@@ -228,6 +236,7 @@ public final class Voice implements AutoCloseable {
             ahead.shutdownNow();
         }
         if (failure.get() != null) throw failure.get();
+        if (Loudspeaker.stops() != stops) return "Unterbrochen nach " + Ear.seconds((System.nanoTime() - started) / 1e9);
         if (spoken == 0) throw new IllegalArgumentException("Kein Text zum Sprechen.");
         return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s%s", spoken,
                 spoken == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note[0]);

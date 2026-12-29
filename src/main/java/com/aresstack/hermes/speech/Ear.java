@@ -148,8 +148,76 @@ public final class Ear {
         }
     }
 
-    /** The gate of the recording that is running, for {@link #stop}; null while the microphone is closed. */
-    private volatile SpeechGate hearing;
+    /** Ends the recording that is running, for {@link #stop}; null while the microphone is closed. */
+    private volatile Runnable hearing;
+    /** What Hermes itself is saying meanwhile; an ear that is never told hears only the user. */
+    private volatile OwnVoice own = new OwnVoice();
+
+    /** Lets the ear know what Hermes says on the loudspeakers, so it can listen while Hermes speaks. */
+    public void hears(OwnVoice voice) {
+        own = voice;
+    }
+
+    /**
+     * Listens for the user's next turn in a conversation in which the microphone stays open: no tone, and the
+     * call may run while Hermes is speaking. The user may begin in the middle of Hermes's sentence; Hermes then
+     * falls silent at once. What counts as beginning is words of the user's own, not loudness: see
+     * {@link Interruption}. Interrupting a sentence needs the recogniser on the graphics card; without it the
+     * user's turn begins only while Hermes is silent.
+     *
+     * @param waitSeconds  how long to wait for the first word while Hermes is silent and has nothing to say
+     * @param soFar        hears the text understood so far, on another thread; null for no preview
+     * @param interrupting told once when the user takes the word while Hermes has it, with the sentence the
+     *                     voice was cut off in (empty when it had not begun to speak); null when nobody cares
+     */
+    public synchronized Heard listenOpen(int maxSeconds, int waitSeconds, int pauseMillis,
+                                         java.util.function.Consumer<String> soFar,
+                                         java.util.function.Consumer<String> interrupting) throws Exception {
+        boolean onGraphicsCard = gpu != null && gpu.ready();
+        Path model = onGraphicsCard ? null : model();
+        Mixer.Info device = device(microphone);
+        OpenGate gate = new OpenGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
+        Take take = new Take();
+        String[] note = {""}, name = {onGraphicsCard ? gpu.describe() : ""};
+        OpenListening.Recogniser whole = audio -> {
+            if (gpu != null && gpu.ready()) {
+                try {
+                    return gpu.transcribe(audio);
+                } catch (IOException failed) {
+                    note[0] = "Erkennung auf der Grafikkarte fehlgeschlagen (" + failed.getMessage()
+                            + "), deshalb auf dem Prozessor erkannt.";
+                }
+            }
+            Path processor = model != null ? model : model();
+            name[0] = processor.getFileName().toString();
+            return onProcessor(processor, audio);
+        };
+        hearing = gate::end;
+        double seconds;
+        try (OpenListening listening = new OpenListening(gate, take, own, onGraphicsCard ? gpu::transcribe : null,
+                whole, soFar, interrupting, LIVE_REST_MILLIS)) {
+            seconds = capture(device, take, level -> listening.accept(level, 20)).length / (double) RATE;
+            listening.close();
+            if (!onGraphicsCard && gpu != null) note[0] = ("Auf dem Prozessor erkannt, deshalb kein Unterbrechen: "
+                    + gpu.describe() + ". " + note[0]).strip();
+            return new Heard(listening.text(), seconds, name[0],
+                    listening.text().isEmpty() && note[0].isEmpty() ? listening.note() : note[0]);
+        } finally {
+            hearing = null;
+        }
+    }
+
+    private String onProcessor(Path model, float[] audio) throws Exception {
+        if (transcriber == null || !model.equals(loaded)) {
+            transcriber = new WhisperTranscriber(model);
+            loaded = model;
+        }
+        if (pipeline == null) {
+            pipeline = new AskAiWhisperPipeline(AskAiWhisperPipeline.defaultSpeechProfile(),
+                    WhisperDecodingOptions.defaults().withLanguage(language));
+        }
+        return pipeline.transcribe(new Samples(audio), transcriber, part -> { }).getText().strip();
+    }
 
     /**
      * @param maxSeconds  longest recording
@@ -179,7 +247,7 @@ public final class Ear {
         SpeechGate gate = new SpeechGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
         float[] audio;
         Take take = new Take();
-        hearing = gate;
+        hearing = gate::end;
         LiveText live = soFar != null && onGraphicsCard
                 ? new LiveText(take::soFar, gate::started, gpu::transcribe, soFar, LIVE_REST_MILLIS) : null;
         try {
@@ -212,15 +280,7 @@ public final class Ear {
             note = "Auf dem Prozessor erkannt: " + gpu.describe() + ". ";
         }
         String name = model.getFileName().toString();
-        if (transcriber == null || !model.equals(loaded)) {
-            transcriber = new WhisperTranscriber(model);
-            loaded = model;
-        }
-        if (pipeline == null) {
-            pipeline = new AskAiWhisperPipeline(AskAiWhisperPipeline.defaultSpeechProfile(),
-                    WhisperDecodingOptions.defaults().withLanguage(language));
-        }
-        String text = pipeline.transcribe(new Samples(audio), transcriber, part -> { }).getText().strip();
+        String text = onProcessor(model, audio);
         if (!installed()) {
             note += "Ersatzmodell " + name + "; " + label() + ": " + downloads.describe(label()) + ".";
         }
@@ -234,9 +294,9 @@ public final class Ear {
      * @return whether a recording was running
      */
     public boolean stop() {
-        SpeechGate gate = hearing;
-        if (gate != null) gate.end();
-        return gate != null;
+        Runnable end = hearing;
+        if (end != null) end.run();
+        return end != null;
     }
 
     /** The names of the microphones Windows offers, without opening one. */
@@ -268,7 +328,38 @@ public final class Ear {
                 + String.join("; ", microphones()));
     }
 
+    /** Says after every frame of 20 ms whether recording goes on. */
+    @FunctionalInterface
+    private interface Frames {
+        boolean more(double level) throws Exception;
+    }
+
     private static float[] record(SpeechGate gate, Mixer.Info device, Take take) throws LineUnavailableException {
+        try {
+            return capture(device, take, level -> gate.accept(level, 20) == SpeechGate.Verdict.CONTINUE);
+        } catch (LineUnavailableException | RuntimeException failed) {
+            throw failed;
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible); // a gate throws nothing checked
+        }
+    }
+
+    /** What {@link Frames} threw, carried past the handling of microphones that cannot be opened. */
+    private static final class Thrown extends RuntimeException {
+        Thrown(Exception cause) {
+            super(cause);
+        }
+    }
+
+    private static float[] capture(Mixer.Info device, Take take, Frames frames) throws Exception {
+        try {
+            return captured(device, take, frames);
+        } catch (Thrown thrown) {
+            throw (Exception) thrown.getCause();
+        }
+    }
+
+    private static float[] captured(Mixer.Info device, Take take, Frames frames) throws LineUnavailableException {
         LineUnavailableException last = null;
         for (float rate : CAPTURE_RATES) {
             AudioFormat format = new AudioFormat(rate, 16, 1, true, false);
@@ -284,8 +375,8 @@ public final class Ear {
                 int frameSamples = Math.round(rate / 50); // 20 ms
                 byte[] frame = new byte[frameSamples * 2];
                 take.begin(rate);
-                SpeechGate.Verdict verdict = SpeechGate.Verdict.CONTINUE;
-                while (verdict == SpeechGate.Verdict.CONTINUE) {
+                boolean more = true;
+                while (more) {
                     int read = 0;
                     while (read < frame.length) {
                         int got = line.read(frame, read, frame.length - read);
@@ -299,7 +390,11 @@ public final class Ear {
                         take.add(value);
                         energy += value * value;
                     }
-                    verdict = gate.accept(Math.sqrt(energy / frameSamples), 20);
+                    try {
+                        more = frames.more(Math.sqrt(energy / frameSamples));
+                    } catch (Exception thrown) {
+                        throw new Thrown(thrown);
+                    }
                 }
                 line.stop();
                 return take.soFar();

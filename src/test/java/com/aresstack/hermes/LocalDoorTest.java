@@ -69,6 +69,16 @@ class LocalDoorTest {
             }
 
             @Override
+            public LocalDoor.Heard listenOpen(int max, int wait, int pause, java.util.function.Consumer<String> soFar,
+                                              java.util.function.Consumer<String> interrupting) {
+                if (pause == 701) throw new UnsupportedOperationException();
+                listened.add("open " + max + "/" + wait + "/" + pause);
+                interrupting.accept("Die Zinsen bleiben.");
+                soFar.accept("Warte");
+                return new LocalDoor.Heard("Warte, eine Frage.", "");
+            }
+
+            @Override
             public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue,
                                           java.util.function.Consumer<String> soFar) throws Exception {
                 listened.add("live " + max + "/" + wait + "/" + pause + "/" + cue);
@@ -240,6 +250,23 @@ class LocalDoorTest {
 
         assertEquals(200, connection.getResponseCode());
         assertEquals("{\"partial\":\"Guten\"}\n{\"error\":\"Die Aufnahme ist abgebrochen.\"}\n", body(connection));
+    }
+
+    @Test
+    void openListeningTellsWhenTheUserTakesTheWordAndThenWhatTheySaid() throws Exception {
+        HttpURLConnection connection = open("/listen/open?pause=700", "POST", token);
+
+        assertEquals(200, connection.getResponseCode());
+        assertEquals("{\"interrupting\":\"Die Zinsen bleiben.\"}\n{\"partial\":\"Warte\"}\n"
+                + "{\"text\":\"Warte, eine Frage.\",\"note\":\"\"}\n", body(connection));
+        assertEquals(List.of("open 60/20/700"), listened);
+    }
+
+    @Test
+    void aListenerThatCannotHearWhileHermesSpeaksDoesNotOfferOpenListening() throws Exception {
+        HttpURLConnection connection = open("/listen/open?pause=701", "POST", token);
+
+        assertEquals(404, connection.getResponseCode());
     }
 
     @Test

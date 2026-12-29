@@ -42,18 +42,58 @@ final class Loudspeaker {
         }
     }
 
+    /** How often {@link #stop} was called; whoever plays several sounds in a row ends when it has changed. */
+    private static final java.util.concurrent.atomic.AtomicInteger STOPS = new java.util.concurrent.atomic.AtomicInteger();
+    /** The Java Sound line that is playing, when Windows' own way is not available. */
+    private static volatile SourceDataLine playing;
+
     static void play(byte[] wav) throws Exception {
+        int stops = STOPS.get();
         if (WINMM != null && WINMM.PlaySoundW(wav, null, SND_MEMORY | SND_SYNC | SND_NODEFAULT)) return;
+        if (STOPS.get() != stops) return; // stopped, not failed: nothing to play another way
         try (AudioInputStream audio = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wav))) {
             AudioFormat format = audio.getFormat();
             try (SourceDataLine line = AudioSystem.getSourceDataLine(format)) {
                 line.open(format);
                 line.start();
+                playing = line;
                 byte[] buffer = new byte[8192];
-                for (int read; (read = audio.read(buffer)) > 0; ) line.write(buffer, 0, read);
-                line.drain();
+                for (int read; STOPS.get() == stops && (read = audio.read(buffer)) > 0; ) line.write(buffer, 0, read);
+                if (STOPS.get() == stops) line.drain();
+            } finally {
+                playing = null;
             }
         }
+    }
+
+    /**
+     * Falls silent in the middle of the sound: the {@link #play} that is running on another thread returns at
+     * once. Without a flag that lets a running sound finish, {@code PlaySound} stops whatever this process is
+     * playing, so asking it for no sound at all is how Windows is told to be quiet.
+     */
+    static void stop() {
+        STOPS.incrementAndGet();
+        if (WINMM != null) {
+            try {
+                WINMM.PlaySoundW(null, null, 0);
+            } catch (RuntimeException | LinkageError unavailable) {
+                // The sound then plays to its end; nothing after it is played.
+            }
+        }
+        SourceDataLine line = playing;
+        if (line != null) {
+            try {
+                line.stop();
+                line.flush();
+            } catch (RuntimeException closed) {
+                // It has just ended by itself.
+            }
+        }
+    }
+
+    /** See {@link #stop}: an utterance remembers this when it begins and is over once it has changed. */
+    static int stops() {
+        return STOPS.get();
     }
 
     /** The average level speech is raised to: about -12 dB below full scale, as loud as speech on the radio. */
