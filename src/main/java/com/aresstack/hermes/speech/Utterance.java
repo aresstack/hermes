@@ -67,12 +67,16 @@ final class Utterance {
         BlockingQueue<Piece> computed = new LinkedBlockingQueue<>();
         Piece end = new Piece("", CompletableFuture.completedFuture(new byte[0]));
         AtomicReference<Exception> failure = new AtomicReference<>();
+        // Somebody silenced the loudspeaker, e.g. because the user began to speak: the rest is not said.
+        int stops = Loudspeaker.stops();
         Thread playing = new Thread(() -> {
             try {
                 while (true) {
                     Piece next = computed.take();
                     if (next == end) return;
+                    if (Loudspeaker.stops() != stops) continue;
                     byte[] wav = next.sound().get();
+                    if (Loudspeaker.stops() != stops) continue;
                     if (saying != null) {
                         try {
                             saying.accept(next.sentence());
@@ -95,20 +99,23 @@ final class Utterance {
             StringBuilder waiting = new StringBuilder();
             char[] chunk = new char[512];
             int read;
-            while (failure.get() == null && (read = arriving.read(chunk)) >= 0) {
+            while (failure.get() == null && Loudspeaker.stops() == stops && (read = arriving.read(chunk)) >= 0) {
                 waiting.append(chunk, 0, read);
                 for (String sentence : Voice.complete(waiting)) {
                     computed.add(new Piece(sentence, ahead.submit(() -> sound.of(sentence))));
                     spoken++;
                 }
             }
+            if (Loudspeaker.stops() != stops) waiting.setLength(0);
             List<String> rest = Voice.sentences(waiting.toString());
             for (String sentence : rest) {
                 computed.add(new Piece(sentence, ahead.submit(() -> sound.of(sentence))));
                 spoken++;
             }
         } catch (IOException brokenOff) {
+            // The writer went away, e.g. because its user hung up: not one more word.
             computed.clear();
+            Loudspeaker.stop();
             throw brokenOff;
         } finally {
             computed.add(end);
@@ -116,6 +123,7 @@ final class Utterance {
             ahead.shutdownNow();
         }
         if (failure.get() != null) throw failure.get();
+        if (Loudspeaker.stops() != stops) return "Unterbrochen nach " + Ear.seconds((System.nanoTime() - started) / 1e9);
         if (spoken == 0) throw new IllegalArgumentException("Kein Text zum Sprechen.");
         return String.format(Locale.ROOT, "Gesprochen: %d %s, %.1f s", spoken, spoken == 1 ? "Satz" : "Sätze",
                 (System.nanoTime() - started) / 1e9);

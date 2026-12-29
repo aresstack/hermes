@@ -148,6 +148,30 @@ class VoicesTest {
     }
 
     @Test
+    void cutOffInASentenceTheVoiceSaysNothingMoreOfThisUtteranceButTheNextOneWhole() throws Exception {
+        Fake orpheus = new Fake();
+        orpheus.installed = true;
+        orpheus.ready = true;
+        try (Voices voices = new Voices(voice("de_DE-thorsten-high"), this::voice).with(orpheus)) {
+            java.util.List<String> heard = new java.util.concurrent.CopyOnWriteArrayList<>();
+            // The user speaks into the first sentence.
+            voices.player = wav -> {
+                heard.add(new String(wav, java.nio.charset.StandardCharsets.UTF_8));
+                if (heard.size() == 1) assertEquals("Der Dax steigt.", voices.own().cut());
+            };
+
+            String answer = voices.speak("orpheus:thomas", "Der Dax steigt. Die Rendite fällt. Gold auch.");
+
+            assertEquals(java.util.List.of("Thomas> Der Dax steigt."), heard);
+            assertEquals(true, answer.startsWith("Unterbrochen"), answer);
+            assertEquals(false, voices.own().busy());
+
+            voices.speak("orpheus:thomas", "Und weiter.");
+            assertEquals(java.util.List.of("Thomas> Der Dax steigt.", "Thomas> Und weiter."), heard);
+        }
+    }
+
+    @Test
     void aGeneratorsSpeakerTellsWhichSentenceBeginsToSound() throws Exception {
         Fake orpheus = new Fake();
         orpheus.installed = true;

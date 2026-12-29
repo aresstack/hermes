@@ -22,6 +22,18 @@ final class Take {
         samples[count++] = sample;
     }
 
+    /** Forgets all but the last moments, once there is clearly more than that; for a recording that only waits. */
+    synchronized void keepLast(int millis) {
+        int keep = (int) (rate * millis / 1000);
+        if (count <= keep + (int) (rate / 2)) return;
+        System.arraycopy(samples, count - keep, samples, 0, keep);
+        count = keep;
+    }
+
+    synchronized void clear() {
+        count = 0;
+    }
+
     /** Everything recorded so far as Whisper wants it: 16 kHz mono. */
     synchronized float[] soFar() {
         return Ear.resample(Arrays.copyOf(samples, count), rate);

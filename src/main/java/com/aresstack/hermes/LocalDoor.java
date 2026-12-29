@@ -33,6 +33,14 @@ import java.util.Map;
  *       and paused; answers {@code {"text": ..., "note": ...}}. With {@code live=true} the answer is one JSON
  *       object per line and begins while the user still speaks: {@code {"partial": ...}} for what has been
  *       understood so far, each replacing the one before, and the usual object as the last line.</li>
+ *   <li>{@code POST /local/listen/open?wait=&max=&pause=}: the user's next turn in a conversation in which the
+ *       microphone stays open. No tone, and it may be called while Hermes speaks: the user can begin in the
+ *       middle of a sentence, and Hermes then falls silent at once. What counts is words of the user's own, not
+ *       noise, not listening along ("mhm"), not Hermes's own voice from the loudspeakers. Answers one JSON object
+ *       per line: {@code {"interrupting": sentence}} once, at the moment the user takes the word while Hermes
+ *       has it (the sentence the voice was cut off in, empty when it had not begun), {@code {"partial": ...}} as
+ *       with {@code live}, and the usual object as the last line. {@code wait} counts only while Hermes is
+ *       silent and has nothing to say.</li>
  *   <li>{@code POST /local/listen/stop}: ends the recording that is running at once, without waiting for the
  *       pause; the waiting {@code /local/listen} then answers with what was said so far.</li>
  *   <li>{@code GET /local/status}: voice and recognition, as the status tool says it.</li>
@@ -85,6 +93,18 @@ public final class LocalDoor extends HttpServlet {
         default Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue,
                              java.util.function.Consumer<String> soFar) throws Exception {
             return listen(maxSeconds, waitSeconds, pauseMillis, cue);
+        }
+
+        /**
+         * The user's next turn while the microphone stays open, see {@code /local/listen/open}. A listener that
+         * cannot hear while Hermes speaks does not offer it.
+         *
+         * @param interrupting told once when the user takes the word while Hermes has it
+         */
+        default Heard listenOpen(int maxSeconds, int waitSeconds, int pauseMillis,
+                                 java.util.function.Consumer<String> soFar,
+                                 java.util.function.Consumer<String> interrupting) throws Exception {
+            throw new UnsupportedOperationException();
         }
     }
 
@@ -226,13 +246,33 @@ public final class LocalDoor extends HttpServlet {
                     int pause = number(request, "pause", 1500, 600, 5000);
                     boolean cue = !"false".equals(request.getParameter("cue"));
                     if ("true".equals(request.getParameter("live"))) {
-                        listenLive(response, max, wait, pause, cue);
+                        listenLive(response, soFar -> listener.listen(max, wait, pause, cue, soFar));
                         return;
                     }
                     Heard heard = listener.listen(max, wait, pause, cue);
                     response.setStatus(HttpServletResponse.SC_OK);
                     response.setContentType("application/json; charset=utf-8");
                     response.getOutputStream().write(JSON.writeValueAsBytes(answer(heard)));
+                }
+                case "/listen/open" -> {
+                    int max = number(request, "max", 60, 5, 180), wait = number(request, "wait", 20, 2, 120);
+                    int pause = number(request, "pause", 900, 400, 5000);
+                    Object line = new Object();
+                    try {
+                        listenLive(response, line, soFar -> listener.listenOpen(max, wait, pause, soFar, sentence -> {
+                            synchronized (line) {
+                                try {
+                                    response.setStatus(HttpServletResponse.SC_OK);
+                                    response.setContentType("application/x-ndjson; charset=utf-8");
+                                    write(response, Map.of("interrupting", sentence == null ? "" : sentence));
+                                } catch (IOException | RuntimeException left) {
+                                    stopListening.getAsBoolean();
+                                }
+                            }
+                        }));
+                    } catch (UnsupportedOperationException notOffered) {
+                        plain(response, HttpServletResponse.SC_NOT_FOUND, "Unknown path");
+                    }
                 }
                 case "/listen/stop" -> plain(response, HttpServletResponse.SC_OK,
                         stopListening.getAsBoolean() ? "Aufnahme beendet" : "Es lief keine Aufnahme");
@@ -270,9 +310,18 @@ public final class LocalDoor extends HttpServlet {
      * before the first preview, so a failure before it is answered with its status as without {@code live};
      * after that a failure is the last line, {@code {"error": ...}}.
      */
-    private void listenLive(HttpServletResponse response, int max, int wait, int pause, boolean cue)
-            throws Exception {
-        Object line = new Object();
+    private void listenLive(HttpServletResponse response, Listening listening) throws Exception {
+        listenLive(response, new Object(), listening);
+    }
+
+    /** Listens and is told what has been understood so far. */
+    @FunctionalInterface
+    private interface Listening {
+        Heard listen(java.util.function.Consumer<String> soFar) throws Exception;
+    }
+
+    /** @param line whoever else writes lines of this answer holds it while writing */
+    private void listenLive(HttpServletResponse response, Object line, Listening listening) throws Exception {
         boolean[] begun = {false}, gone = {false};
         java.util.function.Consumer<String> soFar = text -> {
             synchronized (line) {
@@ -289,10 +338,10 @@ public final class LocalDoor extends HttpServlet {
         };
         Map<String, Object> last;
         try {
-            last = answer(listener.listen(max, wait, pause, cue, soFar));
+            last = answer(listening.listen(soFar));
         } catch (Exception failed) {
             synchronized (line) {
-                if (!begun[0]) throw failed;
+                if (!begun[0] && !response.isCommitted()) throw failed;
             }
             String said = failed instanceof IllegalArgumentException || failed instanceof IllegalStateException
                     ? String.valueOf(failed.getMessage()) : failed.getClass().getSimpleName() + ": " + failed.getMessage();

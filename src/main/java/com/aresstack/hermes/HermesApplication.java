@@ -73,6 +73,8 @@ public final class HermesApplication {
                 Path.of(System.getProperty("user.home"), ".space-harvester", "models"),
                 onGraphicsCard ? HermesConfig.PROCESSOR_MODEL : config.whisperModel(), config.language(), downloads,
                 config.microphone(), gpu);
+        // The ear knows what the voices are saying, so it can listen while they speak and tell the user from them.
+        ear.hears(voices.own());
         // Everything is fetched once, in the background; the tools say how far it is until then.
         voice.install();
         ear.install();
@@ -102,6 +104,13 @@ public final class HermesApplication {
             public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue,
                                           java.util.function.Consumer<String> soFar) throws Exception {
                 Ear.Heard heard = ear.listen(max, wait, pause, cue, soFar);
+                return new LocalDoor.Heard(heard.text(), heard.note());
+            }
+
+            @Override
+            public LocalDoor.Heard listenOpen(int max, int wait, int pause, java.util.function.Consumer<String> soFar,
+                                              java.util.function.Consumer<String> interrupting) throws Exception {
+                Ear.Heard heard = ear.listenOpen(max, wait, pause, soFar, interrupting);
                 return new LocalDoor.Heard(heard.text(), heard.note());
             }
         };
