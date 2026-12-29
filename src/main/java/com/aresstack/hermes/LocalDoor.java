@@ -24,8 +24,10 @@ import java.util.Map;
  *       already speaks its first sentences (a chunked upload). Answers when the last word has been spoken.
  *       {@code voice} is optional: a Piper voice id for this utterance, so a program with several speakers gives
  *       each a voice of its own.</li>
- *   <li>{@code POST /local/listen?wait=&max=&pause=&cue=}: opens the microphone until the user has spoken and
- *       paused; answers {@code {"text": ..., "note": ...}}.</li>
+ *   <li>{@code POST /local/listen?wait=&max=&pause=&cue=&live=}: opens the microphone until the user has spoken
+ *       and paused; answers {@code {"text": ..., "note": ...}}. With {@code live=true} the answer is one JSON
+ *       object per line and begins while the user still speaks: {@code {"partial": ...}} for what has been
+ *       understood so far, each replacing the one before, and the usual object as the last line.</li>
  *   <li>{@code POST /local/listen/stop}: ends the recording that is running at once, without waiting for the
  *       pause; the waiting {@code /local/listen} then answers with what was said so far.</li>
  *   <li>{@code GET /local/status}: voice and recognition, as the status tool says it.</li>
@@ -48,6 +50,15 @@ public final class LocalDoor extends HttpServlet {
     @FunctionalInterface
     public interface Listener {
         Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue) throws Exception;
+
+        /**
+         * As above, and says what has been understood so far while the user still speaks; each call of
+         * {@code soFar} replaces the one before. A listener that cannot do that says nothing before the end.
+         */
+        default Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue,
+                             java.util.function.Consumer<String> soFar) throws Exception {
+            return listen(maxSeconds, waitSeconds, pauseMillis, cue);
+        }
     }
 
     /** @param note what went differently than expected, e.g. that nobody spoke; empty when nothing did */
@@ -107,14 +118,17 @@ public final class LocalDoor extends HttpServlet {
                     plain(response, HttpServletResponse.SC_OK, speaker.speak(queried(request, "voice"), request.getReader()));
                 }
                 case "/listen" -> {
-                    Heard heard = listener.listen(number(request, "max", 40, 5, 80), number(request, "wait", 12, 2, 60),
-                            number(request, "pause", 1500, 600, 5000), !"false".equals(request.getParameter("cue")));
-                    Map<String, Object> answer = new LinkedHashMap<>();
-                    answer.put("text", heard.text());
-                    answer.put("note", heard.note());
+                    int max = number(request, "max", 40, 5, 80), wait = number(request, "wait", 12, 2, 60);
+                    int pause = number(request, "pause", 1500, 600, 5000);
+                    boolean cue = !"false".equals(request.getParameter("cue"));
+                    if ("true".equals(request.getParameter("live"))) {
+                        listenLive(response, max, wait, pause, cue);
+                        return;
+                    }
+                    Heard heard = listener.listen(max, wait, pause, cue);
                     response.setStatus(HttpServletResponse.SC_OK);
                     response.setContentType("application/json; charset=utf-8");
-                    response.getOutputStream().write(JSON.writeValueAsBytes(answer));
+                    response.getOutputStream().write(JSON.writeValueAsBytes(answer(heard)));
                 }
                 case "/listen/stop" -> plain(response, HttpServletResponse.SC_OK,
                         stopListening.getAsBoolean() ? "Aufnahme beendet" : "Es lief keine Aufnahme");
@@ -129,6 +143,67 @@ public final class LocalDoor extends HttpServlet {
             plain(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
                     failed.getClass().getSimpleName() + ": " + failed.getMessage());
         }
+    }
+
+    private static Map<String, Object> answer(Heard heard) {
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("text", heard.text());
+        answer.put("note", heard.note());
+        return answer;
+    }
+
+    /**
+     * Listening that tells while the user speaks: one JSON object per line, {@code {"partial": ...}} for what
+     * has been understood so far and at the end the usual {@code {"text": ..., "note": ...}}. Nothing is sent
+     * before the first preview, so a failure before it is answered with its status as without {@code live};
+     * after that a failure is the last line, {@code {"error": ...}}.
+     */
+    private void listenLive(HttpServletResponse response, int max, int wait, int pause, boolean cue)
+            throws Exception {
+        Object line = new Object();
+        boolean[] begun = {false}, gone = {false};
+        java.util.function.Consumer<String> soFar = text -> {
+            synchronized (line) {
+                if (gone[0]) return;
+                try {
+                    begin(response, begun);
+                    write(response, Map.of("partial", text));
+                } catch (IOException | RuntimeException left) {
+                    // Nobody is waiting for the text any more: the microphone need not stay open.
+                    gone[0] = true;
+                    stopListening.getAsBoolean();
+                }
+            }
+        };
+        Map<String, Object> last;
+        try {
+            last = answer(listener.listen(max, wait, pause, cue, soFar));
+        } catch (Exception failed) {
+            synchronized (line) {
+                if (!begun[0]) throw failed;
+            }
+            String said = failed instanceof IllegalArgumentException || failed instanceof IllegalStateException
+                    ? String.valueOf(failed.getMessage()) : failed.getClass().getSimpleName() + ": " + failed.getMessage();
+            last = Map.of("error", said);
+        }
+        synchronized (line) {
+            if (gone[0]) return;
+            begin(response, begun);
+            write(response, last);
+        }
+    }
+
+    private static void begin(HttpServletResponse response, boolean[] begun) {
+        if (begun[0]) return;
+        begun[0] = true;
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType("application/x-ndjson; charset=utf-8");
+    }
+
+    private static void write(HttpServletResponse response, Map<String, Object> object) throws IOException {
+        response.getOutputStream().write(JSON.writeValueAsBytes(object));
+        response.getOutputStream().write('\n');
+        response.flushBuffer();
     }
 
     /** True when the request was answered with a refusal. */

@@ -38,6 +38,8 @@ public final class Ear {
     static final int RATE = 16000;
     private static final String[] FILES = {"config.json", "model.safetensors", "tokenizer.json", "vocab.json"};
     private static final float[] CAPTURE_RATES = {16000f, 48000f, 44100f};
+    /** Pause between two previews of a running recording; with the reading itself about two previews a second. */
+    private static final int LIVE_REST_MILLIS = 250;
 
     private final Path models;
     private final Path otherModels;
@@ -155,8 +157,20 @@ public final class Ear {
      * @param pauseMillis silence that ends the answer
      * @param cue         play a short tone when the microphone opens
      */
-    public synchronized Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue)
-            throws Exception {
+    public Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue) throws Exception {
+        return listen(maxSeconds, waitSeconds, pauseMillis, cue, null);
+    }
+
+    /**
+     * As {@link #listen(int, int, int, boolean)}, and says what has been understood so far while the user still
+     * speaks. That is a preview: each call replaces the one before and may correct it, and the returned text is
+     * recognised anew from the whole recording. Only the recogniser on the graphics card is fast enough for it;
+     * without it nothing is said before the end.
+     *
+     * @param soFar hears the text understood so far, on another thread; null for no preview
+     */
+    public synchronized Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue,
+                                     java.util.function.Consumer<String> soFar) throws Exception {
         // Fail before opening the microphone when nothing could be recognised anyway.
         boolean onGraphicsCard = gpu != null && gpu.ready();
         Path model = onGraphicsCard ? null : model();
@@ -164,11 +178,16 @@ public final class Ear {
         if (cue) Loudspeaker.cue();
         SpeechGate gate = new SpeechGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
         float[] audio;
+        Take take = new Take();
         hearing = gate;
+        LiveText live = soFar != null && onGraphicsCard
+                ? new LiveText(take::soFar, gate::started, gpu::transcribe, soFar, LIVE_REST_MILLIS) : null;
         try {
-            audio = record(gate, device);
+            audio = record(gate, device, take);
         } finally {
             hearing = null;
+            // Before the whole recording is recognised: the graphics card is free and no preview follows the text.
+            if (live != null) live.close();
         }
         double seconds = audio.length / (double) RATE;
         if (!gate.started()) {
@@ -249,7 +268,7 @@ public final class Ear {
                 + String.join("; ", microphones()));
     }
 
-    private static float[] record(SpeechGate gate, Mixer.Info device) throws LineUnavailableException {
+    private static float[] record(SpeechGate gate, Mixer.Info device, Take take) throws LineUnavailableException {
         LineUnavailableException last = null;
         for (float rate : CAPTURE_RATES) {
             AudioFormat format = new AudioFormat(rate, 16, 1, true, false);
@@ -264,8 +283,7 @@ public final class Ear {
                 line.start();
                 int frameSamples = Math.round(rate / 50); // 20 ms
                 byte[] frame = new byte[frameSamples * 2];
-                float[] samples = new float[frameSamples * 50 * 10];
-                int count = 0;
+                take.begin(rate);
                 SpeechGate.Verdict verdict = SpeechGate.Verdict.CONTINUE;
                 while (verdict == SpeechGate.Verdict.CONTINUE) {
                     int read = 0;
@@ -275,17 +293,16 @@ public final class Ear {
                         read += got;
                     }
                     if (read < frame.length) break;
-                    if (count + frameSamples > samples.length) samples = Arrays.copyOf(samples, samples.length * 2);
                     double energy = 0;
                     for (int i = 0; i < frameSamples; i++) {
                         float value = (short) ((frame[2 * i] & 0xff) | (frame[2 * i + 1] << 8)) / 32768f;
-                        samples[count++] = value;
+                        take.add(value);
                         energy += value * value;
                     }
                     verdict = gate.accept(Math.sqrt(energy / frameSamples), 20);
                 }
                 line.stop();
-                return resample(Arrays.copyOf(samples, count), rate);
+                return take.soFar();
             } catch (LineUnavailableException | IllegalArgumentException | SecurityException unavailable) {
                 last = unavailable instanceof LineUnavailableException known ? known
                         : new LineUnavailableException(unavailable.getMessage());
