@@ -97,6 +97,14 @@ public final class Voices implements AutoCloseable {
         return speak(voice, arriving, null);
     }
 
+    /**
+     * Silences the utterance that is sounding at once and drops what it has not said yet; its {@code speak}
+     * returns. For a caller that is not the writer of the text, e.g. because its user hung up.
+     */
+    public void silence() {
+        Loudspeaker.stop();
+    }
+
     /** As above; {@code saying} is told every sentence when it starts to sound. */
     public String speak(String voice, Reader arriving, java.util.function.Consumer<String> saying) throws Exception {
         synchronized (turn) {

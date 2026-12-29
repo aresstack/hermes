@@ -21,6 +21,7 @@ class SpeechTest {
     void openingAndWarmingUpFetchNothingOnAMachineThatHasNothing(@TempDir Path home) throws Exception {
         try (Speech speech = Speech.open(Speech.Settings.usual(home.resolve("hermes")))) {
             speech.warmUp();
+            assertTrue(speech.catalogue().contains("\"name\":\"orpheus\""), speech.catalogue());
 
             assertTrue(Files.isDirectory(home.resolve("hermes")));
             assertEquals("", speech.downloads().describe(), "nothing is on its way");

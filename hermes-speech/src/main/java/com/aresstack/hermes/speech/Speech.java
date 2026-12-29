@@ -122,6 +122,24 @@ public final class Speech implements AutoCloseable {
         return ear;
     }
 
+    /**
+     * The speech generators beyond Piper as JSON, see {@link Voices#catalogue()}. Asking prepares and fetches
+     * nothing, so a program can show the choice of voices without touching the machine.
+     */
+    public String catalogue() {
+        return voices.catalogue();
+    }
+
+    /** Fetches a generator's runtime and model because the user asked for it, see {@link Voices#install}. */
+    public String install(String generator) {
+        return voices.install(generator);
+    }
+
+    /** Stops that, see {@link Voices#cancel}. */
+    public String cancel(String generator) {
+        return voices.cancel(generator);
+    }
+
     /** What is being fetched, and how far it is. */
     public Downloads downloads() {
         return downloads;
