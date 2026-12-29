@@ -74,9 +74,18 @@ public final class HermesApplication {
 
         HermesTools tools = new HermesTools(new Desktop(), voices, ear, downloads);
         // Ear and voice for programs on this computer: speak text that is still being written, and listen.
-        LocalDoor.Listener listener = (max, wait, pause, cue) -> {
-            Ear.Heard heard = ear.listen(max, wait, pause, cue);
-            return new LocalDoor.Heard(heard.text(), heard.note());
+        LocalDoor.Listener listener = new LocalDoor.Listener() {
+            @Override
+            public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue) throws Exception {
+                return listen(max, wait, pause, cue, null);
+            }
+
+            @Override
+            public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue,
+                                          java.util.function.Consumer<String> soFar) throws Exception {
+                Ear.Heard heard = ear.listen(max, wait, pause, cue, soFar);
+                return new LocalDoor.Heard(heard.text(), heard.note());
+            }
         };
         RunningServer running = serve(config, tools.specifications(),
                 token -> new LocalDoor(voices::speak, listener, ear::stop, tools::describe, token));

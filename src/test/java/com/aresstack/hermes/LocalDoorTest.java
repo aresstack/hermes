@@ -27,6 +27,8 @@ class LocalDoorTest {
     private String token;
     private final List<String> spoken = new ArrayList<>();
     private final List<String> listened = new ArrayList<>();
+    private final java.util.concurrent.CountDownLatch heardSoFar = new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.CountDownLatch readSoFar = new java.util.concurrent.CountDownLatch(1);
 
     @BeforeEach
     void start() throws Exception {
@@ -44,9 +46,26 @@ class LocalDoorTest {
             while ((read = text.read(chunk)) >= 0) all.append(chunk, 0, read);
             spoken.add((voice == null ? "" : voice + ": ") + all);
             return "Gesprochen: 1 Satz";
-        }, (max, wait, pause, cue) -> {
-            listened.add(max + "/" + wait + "/" + pause + "/" + cue);
-            return new LocalDoor.Heard("Guten Morgen", "");
+        }, new LocalDoor.Listener() {
+            @Override
+            public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue) {
+                listened.add(max + "/" + wait + "/" + pause + "/" + cue);
+                return new LocalDoor.Heard("Guten Morgen", "");
+            }
+
+            @Override
+            public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue,
+                                          java.util.function.Consumer<String> soFar) throws Exception {
+                listened.add("live " + max + "/" + wait + "/" + pause + "/" + cue);
+                if (pause == 601) throw new IllegalStateException("Kein Mikrofon gefunden.");
+                soFar.accept("Guten");
+                heardSoFar.countDown();
+                if (pause == 602) throw new IllegalStateException("Die Aufnahme ist abgebrochen.");
+                // The speaker goes on until the caller has read the first words.
+                if (!readSoFar.await(5, java.util.concurrent.TimeUnit.SECONDS)) return new LocalDoor.Heard("zu spät", "");
+                soFar.accept("Guten Morgen zu samen");
+                return new LocalDoor.Heard("Guten Morgen zusammen.", "");
+            }
         }, () -> {
             listened.add("stop");
             return true;
@@ -115,6 +134,40 @@ class LocalDoorTest {
         assertEquals(200, connection.getResponseCode());
         assertEquals("{\"text\":\"Guten Morgen\",\"note\":\"\"}", body(connection));
         assertEquals(List.of("80/20/800/false"), listened);
+    }
+
+    @Test
+    void liveListeningSaysWhatIsUnderstoodWhileTheUserStillSpeaks() throws Exception {
+        HttpURLConnection connection = open("/listen?pause=800&cue=false&live=true", "POST", token);
+
+        assertEquals(200, connection.getResponseCode());
+        assertTrue(connection.getContentType().startsWith("application/x-ndjson"));
+        try (var lines = new java.io.BufferedReader(new java.io.InputStreamReader(connection.getInputStream(),
+                StandardCharsets.UTF_8))) {
+            // The first words arrive although the listener has not returned yet.
+            assertEquals("{\"partial\":\"Guten\"}", lines.readLine());
+            readSoFar.countDown();
+            assertEquals("{\"partial\":\"Guten Morgen zu samen\"}", lines.readLine());
+            assertEquals("{\"text\":\"Guten Morgen zusammen.\",\"note\":\"\"}", lines.readLine());
+            assertEquals(null, lines.readLine());
+        }
+        assertEquals(List.of("live 40/12/800/false"), listened);
+    }
+
+    @Test
+    void aFailureBeforeTheFirstWordsIsAnsweredAsWithoutLive() throws Exception {
+        HttpURLConnection connection = open("/listen?pause=601&live=true", "POST", token);
+
+        assertEquals(409, connection.getResponseCode());
+        assertEquals("Kein Mikrofon gefunden.", body(connection));
+    }
+
+    @Test
+    void aFailureAfterTheFirstWordsIsTheLastLine() throws Exception {
+        HttpURLConnection connection = open("/listen?pause=602&live=true", "POST", token);
+
+        assertEquals(200, connection.getResponseCode());
+        assertEquals("{\"partial\":\"Guten\"}\n{\"error\":\"Die Aufnahme ist abgebrochen.\"}\n", body(connection));
     }
 
     @Test
