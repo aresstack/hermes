@@ -188,7 +188,7 @@ public final class GpuWhisper implements AutoCloseable {
                 "--port", String.valueOf(port), "-l", language)
                 .directory(executable.getParent().toFile())
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        Files.writeString(programs.resolve("server.pid"), String.valueOf(server.pid()));
+        Files.writeString(pidFile(), String.valueOf(server.pid()));
         long deadline = System.nanoTime() + Duration.ofSeconds(180).toNanos();
         while (System.nanoTime() < deadline) {
             if (!server.isAlive()) {
@@ -211,19 +211,43 @@ public final class GpuWhisper implements AutoCloseable {
                 + lastLines(log));
     }
 
-    /** A server of an earlier Hermes that was ended hard would keep the model in graphics memory for nothing. */
+    /**
+     * Where this program notes its server: one file per program that uses the library, named after that
+     * program's own process, because several of them (the Hermes service, an application) share the folder and
+     * each runs a server of its own.
+     */
+    private Path pidFile() {
+        return programs.resolve("server-" + ProcessHandle.current().pid() + ".pid");
+    }
+
+    /**
+     * A server whose program was ended hard would keep the model in graphics memory for nothing. Only servers
+     * whose own program is gone are stopped: one that belongs to another running program is that program's.
+     */
     private void stopLeftOver() {
+        try (Stream<Path> notes = Files.list(programs)) {
+            for (Path note : notes.filter(file -> file.getFileName().toString().matches("server-\\d+\\.pid")).toList()) {
+                stopLeftOver(note, ProcessHandle.current().pid());
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            // Then there is nothing to stop that Hermes knows of.
+        }
+    }
+
+    /** @param self this program's process id; its own note is always a left-over of an earlier server */
+    static void stopLeftOver(Path note, long self) {
         try {
-            Path file = programs.resolve("server.pid");
-            if (!Files.isRegularFile(file)) return;
-            long pid = Long.parseLong(Files.readString(file).strip());
+            String name = note.getFileName().toString();
+            long owner = Long.parseLong(name.substring("server-".length(), name.length() - ".pid".length()));
+            if (owner != self && ProcessHandle.of(owner).map(ProcessHandle::isAlive).orElse(false)) return;
+            long pid = Long.parseLong(Files.readString(note).strip());
             ProcessHandle.of(pid).filter(handle -> handle.info().command()
                             .map(command -> command.toLowerCase(Locale.ROOT).endsWith("whisper-server.exe"))
                             .orElse(false))
                     .ifPresent(ProcessHandle::destroyForcibly);
-            Files.deleteIfExists(file);
+            Files.deleteIfExists(note);
         } catch (IOException | RuntimeException unreadable) {
-            // Then there is nothing to stop that Hermes knows of.
+            // Left as it is.
         }
     }
 
@@ -299,7 +323,7 @@ public final class GpuWhisper implements AutoCloseable {
     public synchronized void close() {
         if (server != null) server.destroyForcibly();
         try {
-            Files.deleteIfExists(programs.resolve("server.pid"));
+            Files.deleteIfExists(pidFile());
         } catch (IOException ignored) {
             // Nothing depends on it.
         }

@@ -1,15 +1,8 @@
 package com.aresstack.hermes;
 
 import com.aresstack.hermes.desktop.Desktop;
-import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.Ear;
-import com.aresstack.hermes.speech.GpuWhisper;
-import com.aresstack.hermes.speech.NeuralVoice;
-import com.aresstack.hermes.speech.OrpheusVoice;
-import com.aresstack.hermes.speech.QwenVoice;
-import com.aresstack.hermes.speech.PiperProgram;
-import com.aresstack.hermes.speech.Pronunciation;
-import com.aresstack.hermes.speech.Voice;
+import com.aresstack.hermes.speech.Speech;
 import com.aresstack.hermes.speech.Voices;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpServer;
@@ -47,40 +40,14 @@ public final class HermesApplication {
 
     public static void main(String[] args) throws Exception {
         HermesConfig config = HermesConfig.fromEnvironment();
-        Files.createDirectories(config.home());
-        Downloads downloads = new Downloads();
-        boolean lifelike = "chatterbox".equals(config.voiceEngine());
-        NeuralVoice neural = new NeuralVoice(config.home().resolve("tts"), config.language(),
-                config.voiceReference(), downloads);
-        PiperProgram piper = new PiperProgram(config.home(), config.home().resolve("voices")
-                .resolve(config.voice()).resolve(config.voice() + ".onnx"), downloads);
-        Pronunciation pronunciation = new Pronunciation(config.home().resolve("aussprache.txt"));
-        Voice voice = new Voice(config.home().resolve("voices"), config.voice(), downloads, neural,
-                pronunciation, piper, lifelike);
-        // Further Piper voices a caller names for single utterances, each fetched when first asked for.
-        // The generators on the graphics card: nothing of them is fetched or loaded until the user asks for it or
-        // a caller names one that is on the machine.
-        Voices voices = new Voices(config.home(), voice, downloads, pronunciation)
-                .with(new OrpheusVoice(config.home(), config.ollamaUrl(), config.orpheusModel(), downloads))
-                .with(new QwenVoice(config.home(), config.qwenModel(), config.language(), downloads));
-        piper.install();
-        // The lifelike voice takes four gigabytes of graphics memory; load it only where it is asked for.
-        if (lifelike) neural.warmUp();
-        boolean onGraphicsCard = "gpu".equals(config.whisperEngine());
-        GpuWhisper gpu = onGraphicsCard
-                ? new GpuWhisper(config.home(), config.whisperModel(), config.language(), downloads) : null;
-        Ear ear = new Ear(config.home().resolve("models"),
-                Path.of(System.getProperty("user.home"), ".space-harvester", "models"),
-                onGraphicsCard ? HermesConfig.PROCESSOR_MODEL : config.whisperModel(), config.language(), downloads,
-                config.microphone(), gpu);
-        // The ear knows what the voices are saying, so it can listen while they speak and tell the user from them.
-        ear.hears(voices.own());
+        // Ear and voice are the speech library's; this service is one program that uses it.
+        Speech speech = Speech.open(config.speech());
         // Everything is fetched once, in the background; the tools say how far it is until then.
-        voice.install();
-        ear.install();
-        if (gpu != null) gpu.install();
+        speech.start();
+        Voices voices = speech.voices();
+        Ear ear = speech.ear();
 
-        HermesTools tools = new HermesTools(new Desktop(), voices, ear, downloads);
+        HermesTools tools = new HermesTools(new Desktop(), speech);
         // Ear and voice for programs on this computer: speak text that is still being written, and listen.
         LocalDoor.Speaker speaker = new LocalDoor.Speaker() {
             @Override
@@ -134,12 +101,11 @@ public final class HermesApplication {
                         }, token));
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("hermes-shutdown").unstarted(() -> {
             running.close();
-            voices.close();
-            if (gpu != null) gpu.close();
+            speech.close();
         }));
         System.out.println("Hermes ready: http://" + config.host() + ":" + running.port()
                 + "/ (MCP root, health: /health, voice: " + config.voice() + ", whisper: " + config.whisperModel()
-                + " on " + (onGraphicsCard ? "the graphics card" : "the processor") + ")");
+                + " on " + ("gpu".equals(config.whisperEngine()) ? "the graphics card" : "the processor") + ")");
         running.server().join();
     }
 
