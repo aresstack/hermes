@@ -24,6 +24,10 @@ import java.util.Map;
  *       already speaks its first sentences (a chunked upload). Answers when the last word has been spoken.
  *       {@code voice} is optional: a Piper voice id for this utterance, so a program with several speakers gives
  *       each a voice of its own.</li>
+ *   <li>{@code POST /local/speak?marks=<name>} with {@code GET /local/speak/marks?id=<name>}: the caller names
+ *       the utterance and follows it with the second call, which answers one JSON object per line,
+ *       {@code {"saying": sentence}}, at the moment each sentence starts to sound, and ends with the utterance.
+ *       So a program that shows the text can mark the sentence being spoken.</li>
  *   <li>{@code POST /local/listen?wait=&max=&pause=&cue=&live=}: opens the microphone until the user has spoken
  *       and paused; answers {@code {"text": ..., "note": ...}}. With {@code live=true} the answer is one JSON
  *       object per line and begins while the user still speaks: {@code {"partial": ...}} for what has been
@@ -44,6 +48,14 @@ public final class LocalDoor extends HttpServlet {
     public interface Speaker {
         /** @param voice the voice the caller asked for (a Piper voice id), or null for the usual one */
         String speak(String voice, Reader text) throws Exception;
+
+        /**
+         * As above, and tells every sentence at the moment it starts to sound. A speaker that cannot tell says
+         * nothing.
+         */
+        default String speak(String voice, Reader text, java.util.function.Consumer<String> saying) throws Exception {
+            return speak(voice, text);
+        }
     }
 
     /** Listens until the user has spoken and paused. */
@@ -71,6 +83,25 @@ public final class LocalDoor extends HttpServlet {
     private final java.util.function.Supplier<String> status;
     private final java.util.function.BooleanSupplier stopListening;
     private final byte[] token;
+    /** What a caller chose to name an utterance whose place it wants to follow. */
+    private static final java.util.regex.Pattern MARKS = java.util.regex.Pattern.compile("[A-Za-z0-9-]{8,64}");
+    /** Ends the sentences of one utterance; compared by identity. */
+    @SuppressWarnings("StringOperationCanBeSimplified")
+    private static final String SPOKEN = new String("");
+    /** How long a follower waits for the next sentence before it gives up, in seconds. */
+    private static final int FOLLOW_SECONDS = 300;
+    /**
+     * Per named utterance the sentences that have started to sound and nobody has fetched yet. Whoever comes
+     * first, speaker or follower, opens the entry; the follower takes it away. An utterance nobody follows
+     * leaves a few lines behind, so only the newest ones are kept.
+     */
+    private final Map<String, java.util.concurrent.BlockingQueue<String>> marks = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<>() {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, java.util.concurrent.BlockingQueue<String>> eldest) {
+                    return size() > 16;
+                }
+            });
 
     public LocalDoor(Speaker speaker, Listener listener, java.util.function.Supplier<String> status, String token) {
         this(speaker, listener, () -> false, status, token);
@@ -100,11 +131,55 @@ public final class LocalDoor extends HttpServlet {
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
         if (refused(request, response)) return;
+        if ("/speak/marks".equals(request.getPathInfo())) {
+            follow(queried(request, "id"), response);
+            return;
+        }
         if (!"/status".equals(request.getPathInfo())) {
             plain(response, HttpServletResponse.SC_NOT_FOUND, "Unknown path");
             return;
         }
         plain(response, HttpServletResponse.SC_OK, status.get());
+    }
+
+    /**
+     * Where the voice is in the utterance of this name: one line {@code {"saying": sentence}} at the moment
+     * each sentence starts to sound, until the utterance is over. May be asked before the utterance begins.
+     */
+    private void follow(String id, HttpServletResponse response) throws IOException {
+        if (id == null || !MARKS.matcher(id).matches()) {
+            plain(response, HttpServletResponse.SC_BAD_REQUEST, "id: 8 to 64 letters, digits or hyphens");
+            return;
+        }
+        java.util.concurrent.BlockingQueue<String> sentences = marks.computeIfAbsent(id,
+                name -> new java.util.concurrent.LinkedBlockingQueue<>());
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType("application/x-ndjson; charset=utf-8");
+        response.flushBuffer();
+        try {
+            while (true) {
+                String sentence = sentences.poll(FOLLOW_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+                if (sentence == null || sentence == SPOKEN) return;
+                write(response, Map.of("saying", sentence));
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } finally {
+            marks.remove(id, sentences);
+        }
+    }
+
+    /** Speaks; with a name for the utterance, its sentences are kept for whoever follows it. */
+    private String speak(HttpServletRequest request) throws Exception {
+        String voice = queried(request, "voice"), id = queried(request, "marks");
+        if (id == null || !MARKS.matcher(id).matches()) return speaker.speak(voice, request.getReader());
+        java.util.concurrent.BlockingQueue<String> sentences = marks.computeIfAbsent(id,
+                name -> new java.util.concurrent.LinkedBlockingQueue<>());
+        try {
+            return speaker.speak(voice, request.getReader(), sentences::add);
+        } finally {
+            sentences.add(SPOKEN);
+        }
     }
 
     @Override
@@ -115,7 +190,7 @@ public final class LocalDoor extends HttpServlet {
             switch (path) {
                 case "/speak" -> {
                     request.setCharacterEncoding("UTF-8");
-                    plain(response, HttpServletResponse.SC_OK, speaker.speak(queried(request, "voice"), request.getReader()));
+                    plain(response, HttpServletResponse.SC_OK, speak(request));
                 }
                 case "/listen" -> {
                     int max = number(request, "max", 40, 5, 80), wait = number(request, "wait", 12, 2, 60);

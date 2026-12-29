@@ -74,6 +74,18 @@ public final class HermesApplication {
 
         HermesTools tools = new HermesTools(new Desktop(), voices, ear, downloads);
         // Ear and voice for programs on this computer: speak text that is still being written, and listen.
+        LocalDoor.Speaker speaker = new LocalDoor.Speaker() {
+            @Override
+            public String speak(String name, java.io.Reader text) throws Exception {
+                return voices.speak(name, text);
+            }
+
+            @Override
+            public String speak(String name, java.io.Reader text, java.util.function.Consumer<String> saying)
+                    throws Exception {
+                return voices.speak(name, text, saying);
+            }
+        };
         LocalDoor.Listener listener = new LocalDoor.Listener() {
             @Override
             public LocalDoor.Heard listen(int max, int wait, int pause, boolean cue) throws Exception {
@@ -88,7 +100,7 @@ public final class HermesApplication {
             }
         };
         RunningServer running = serve(config, tools.specifications(),
-                token -> new LocalDoor(voices::speak, listener, ear::stop, tools::describe, token));
+                token -> new LocalDoor(speaker, listener, ear::stop, tools::describe, token));
         Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("hermes-shutdown").unstarted(() -> {
             running.close();
             voices.close();
