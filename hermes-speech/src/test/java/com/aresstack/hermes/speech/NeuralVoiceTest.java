@@ -20,7 +20,7 @@ class NeuralVoiceTest {
 
     @Test
     void isSimplyAbsentWithoutItsPythonEnvironment(@TempDir Path home) throws Exception {
-        NeuralVoice voice = new NeuralVoice(home, "de", null, new Downloads());
+        NeuralVoice voice = new NeuralVoice(home, "de", null, TestCard.of(home, "Test"));
         assertFalse(voice.installed());
         assertFalse(voice.ready());
         assertTrue(voice.describe().contains("nicht installiert"));
@@ -37,10 +37,10 @@ class NeuralVoiceTest {
     @Test
     void speaksWithItsOwnVoiceUnlessARecordingIsNamed(@TempDir Path home) throws Exception {
         Files.writeString(home.resolve("reference-de.flac"), "x"); // a leftover must not change the voice
-        assertEquals(null, new NeuralVoice(home, "de", null, new Downloads()).reference());
+        assertEquals(null, new NeuralVoice(home, "de", null, TestCard.of(home, "Test")).reference());
 
         Path own = home.resolve("meine-stimme.wav");
-        assertEquals(own, new NeuralVoice(home, "de", own, new Downloads()).reference());
+        assertEquals(own, new NeuralVoice(home, "de", own, TestCard.of(home, "Test")).reference());
     }
 
     @Test

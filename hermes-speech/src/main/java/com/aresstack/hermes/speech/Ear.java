@@ -209,7 +209,7 @@ public final class Ear {
     public synchronized Heard listenOpen(int maxSeconds, int waitSeconds, int pauseMillis,
                                          java.util.function.Consumer<String> soFar,
                                          java.util.function.Consumer<String> interrupting) throws Exception {
-        boolean onGraphicsCard = gpu != null && gpu.ready();
+        boolean onGraphicsCard = gpu != null && gpu.awake();
         Path model = onGraphicsCard ? null : model();
         Mixer.Info device = device(microphone);
         OpenGate gate = new OpenGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
@@ -278,7 +278,7 @@ public final class Ear {
     public synchronized Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue,
                                      java.util.function.Consumer<String> soFar) throws Exception {
         // Fail before opening the microphone when nothing could be recognised anyway.
-        boolean onGraphicsCard = gpu != null && gpu.ready();
+        boolean onGraphicsCard = gpu != null && gpu.awake();
         Path model = onGraphicsCard ? null : model();
         Mixer.Info device = device(microphone);
         if (cue) Loudspeaker.cue();

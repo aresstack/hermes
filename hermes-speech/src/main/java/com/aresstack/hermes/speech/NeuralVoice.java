@@ -2,23 +2,18 @@ package com.aresstack.hermes.speech;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
-import java.util.List;
 
 /**
  * The lifelike voice: Chatterbox Multilingual by Resemble AI, computed on the graphics card by a small Python server
- * that Hermes starts on a loopback port and that keeps the model loaded. The Python environment lives in
- * {@code ~/.hermes/tts} and is set up by {@code tools/install-chatterbox.ps1}; without it this voice is simply not
- * there and Hermes speaks with its built-in one.
+ * that Hermes starts on a loopback port and that keeps the model loaded for all programs that speak with it
+ * ({@link ModelServer}). The Python environment lives in {@code ~/.hermes/tts} and is set up by
+ * {@code tools/install-chatterbox.ps1}; without it this voice is simply not there and Hermes speaks with its
+ * built-in one.
  *
  * <p><b>Experimental:</b> no program offers this voice to its user, it speaks only where {@code VOICE_ENGINE} names
  * it, and it may be removed again.</p>
@@ -35,22 +30,22 @@ public final class NeuralVoice implements AutoCloseable {
     private final Path home;
     private final String language;
     private final Path configuredReference;
-    private final Downloads downloads;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    private volatile boolean ready;
+    private final ModelServer server;
     private volatile String problem;
-    private Process server;
-    private int port;
 
     /**
      * @param home      {@code ~/.hermes/tts}
      * @param reference a recording whose voice is to be spoken with, or null for the model's own voice
+     * @param card      the graphics card the model is loaded onto
      */
-    public NeuralVoice(Path home, String language, Path reference, Downloads downloads) {
+    public NeuralVoice(Path home, String language, Path reference, GraphicsCard card) {
         this.home = home;
         this.language = language;
         this.configuredReference = reference;
-        this.downloads = downloads;
+        // Loading includes fetching the model on the very first start, hence the patience. The server speaks its
+        // first, slow sentence itself before it answers.
+        this.server = new ModelServer(card, new GraphicsCard.Model("chatterbox-multilingual", "Chatterbox", 4_000,
+                true), home.resolve("chatterbox.log"), Duration.ofMinutes(15), this::command, port -> { });
     }
 
     /**
@@ -75,96 +70,62 @@ public final class NeuralVoice implements AutoCloseable {
 
     /** True once the model is loaded and has spoken its first, slow sentence. */
     public boolean ready() {
-        Process running = server;
-        return ready && running != null && running.isAlive();
+        return server.ready();
+    }
+
+    /** As {@link #ready()}; a model that is not loaded is loaded in the background, for the next time. */
+    boolean awake() {
+        if (server.ready()) return true;
+        if (installed()) server.wake();
+        return false;
     }
 
     /** Loads the model in the background so that the first sentence does not wait for it. */
     public void warmUp() {
-        if (!installed()) return;
-        Thread worker = new Thread(() -> {
-            try {
-                start();
-            } catch (Exception failed) {
-                problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
-            }
-        }, "hermes-neural-voice");
-        worker.setDaemon(true);
-        worker.start();
+        if (installed()) server.ahead();
     }
 
     /** One line for the status tool. */
     public String describe() {
         if (!installed()) return "Chatterbox (experimentell) ist nicht installiert (tools\\install-chatterbox.ps1)";
+        String failed = server.problem() != null ? server.problem() : problem;
         return "Chatterbox Multilingual (experimentell) auf der Grafikkarte"
                 + (reference() == null ? ", eigene Stimme des Modells" : ", Stimme nach " + reference().getFileName())
-                + (ready() ? "" : ", wird gerade geladen")
-                + (problem == null ? "" : "; letzter Fehler: " + problem);
+                + (ready() ? "" : server.loading() ? ", wird gerade geladen" : ", nicht geladen")
+                + (failed == null ? "" : "; letzter Fehler: " + failed);
     }
 
     /** @return 16-bit mono WAV of the spoken sentence */
     public synchronized byte[] synthesize(String sentence) throws IOException, InterruptedException {
-        start();
-        return request(sentence);
-    }
-
-    private byte[] request(String sentence) throws IOException, InterruptedException {
         Path speaker = reference();
         String body = "{\"text\":" + json(sentence) + ",\"language\":" + json(language)
                 + ",\"reference\":" + json(speaker == null ? "" : speaker.toString())
                 + ",\"cfg_weight\":" + (speaker == null ? GUIDANCE_OWN_VOICE : GUIDANCE_REFERENCE) + "}";
-        HttpResponse<byte[]> response = http.send(HttpRequest.newBuilder(
-                        URI.create("http://127.0.0.1:" + port + "/speak"))
-                .timeout(Duration.ofSeconds(120))
-                .header("Content-Type", "application/json; charset=utf-8")
-                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build(),
-                HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() != 200) {
-            throw new IOException("Chatterbox antwortet mit HTTP " + response.statusCode() + ": "
-                    + new String(response.body(), StandardCharsets.UTF_8).strip());
+        try {
+            byte[] wav = server.post(server.port(), "/speak", "application/json; charset=utf-8",
+                    body.getBytes(StandardCharsets.UTF_8), Duration.ofSeconds(120));
+            problem = null;
+            return wav;
+        } catch (IOException failed) {
+            problem = failed.getMessage();
+            throw failed;
         }
-        problem = null;
-        return response.body();
     }
 
-    private synchronized void start() throws IOException, InterruptedException {
-        if (server != null && server.isAlive()) return;
-        ready = false;
+    private ProcessBuilder command(int port) throws IOException {
         if (!installed()) throw new IOException("Chatterbox ist nicht installiert.");
         Path script = home.resolve(SCRIPT);
         try (InputStream source = NeuralVoice.class.getResourceAsStream(SCRIPT)) {
             if (source == null) throw new IOException(SCRIPT + " fehlt im Programm.");
             Files.copy(source, script, StandardCopyOption.REPLACE_EXISTING);
         }
-        try (ServerSocket free = new ServerSocket(0)) {
-            port = free.getLocalPort();
-        }
-        Path log = home.resolve("chatterbox.log");
         ProcessBuilder builder = new ProcessBuilder(python().toString(), "-u", script.toString(),
-                String.valueOf(port), String.valueOf(ProcessHandle.current().pid()))
-                .directory(home.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+                String.valueOf(port)).directory(home.toFile()).redirectErrorStream(true)
+                .redirectOutput(home.resolve("chatterbox.log").toFile());
         // Models and caches stay inside Hermes' folder.
         builder.environment().put("HF_HOME", home.resolve("huggingface").toString());
         builder.environment().put("PYTHONUTF8", "1");
-        server = builder.start();
-        // Loading includes fetching the model on the very first start, so be patient.
-        long deadline = System.nanoTime() + Duration.ofMinutes(15).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (!server.isAlive()) {
-                throw new IOException("Chatterbox hat sich beendet (Code " + server.exitValue() + "): "
-                        + lastLines(log));
-            }
-            try {
-                http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/"))
-                        .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding());
-                ready = true;
-                return;
-            } catch (java.net.ConnectException | java.net.http.HttpTimeoutException notYet) {
-                Thread.sleep(500);
-            }
-        }
-        server.destroyForcibly();
-        throw new IOException("Chatterbox war nach 15 Minuten nicht geladen: " + lastLines(log));
+        return builder;
     }
 
     static String json(String text) {
@@ -177,21 +138,8 @@ public final class NeuralVoice implements AutoCloseable {
         return out.append('"').toString();
     }
 
-    private static String lastLines(Path log) {
-        try {
-            List<String> lines = Files.readAllLines(log);
-            String text = String.join(" | ", lines.subList(Math.max(0, lines.size() - 6), lines.size()));
-            return text.length() > 400 ? text.substring(text.length() - 400) : text;
-        } catch (IOException | RuntimeException unreadable) {
-            return "kein Protokoll lesbar";
-        }
-    }
-
     @Override
-    public synchronized void close() {
-        if (server == null) return;
-        // python.exe of a virtual environment is a launcher; the interpreter with the model is its child.
-        server.descendants().forEach(ProcessHandle::destroyForcibly);
-        server.destroyForcibly();
+    public void close() {
+        server.close();
     }
 }

@@ -102,7 +102,7 @@ public final class Voice implements AutoCloseable {
     public synchronized String speak(String text) throws Exception {
         List<String> sentences = sentences(pronunciation == null ? text : pronunciation.apply(text));
         if (sentences.isEmpty()) throw new IllegalArgumentException("Kein Text zum Sprechen.");
-        boolean lifelike = preferLifelike && neural != null && neural.ready();
+        boolean lifelike = preferLifelike && neural != null && neural.awake();
         if (!lifelike && !installed()) {
             install();
             String state = downloads.describe(label());
@@ -175,7 +175,7 @@ public final class Voice implements AutoCloseable {
      * @param sounding told on the thread that plays; or null
      */
     public synchronized String speak(java.io.Reader arriving, Sounding sounding) throws Exception {
-        boolean lifelike = preferLifelike && neural != null && neural.ready();
+        boolean lifelike = preferLifelike && neural != null && neural.awake();
         if (!lifelike && !installed()) {
             install();
             String state = downloads.describe(label());

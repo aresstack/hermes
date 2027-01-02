@@ -9,15 +9,12 @@ Started by Hermes with the Python of ~/.hermes/tts. Listens on loopback only and
 "reference" is a recording whose voice is to be spoken with; empty means the model's own voice. The speaker can
 change from one request to the next, so Hermes can switch voices without restarting anything.
 
-Arguments: port, the process id of Hermes. The server ends itself when Hermes is gone, however Hermes ended, so
-the model never stays in graphics memory without anyone using it.
+Argument: port. All programs that speak with this model share the one server, so it belongs to none of them:
+Hermes ends it when the last one has gone (GraphicsCard, ProcessGuard).
 """
-import ctypes
 import io
 import json
-import os
 import sys
-import threading
 import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -26,16 +23,6 @@ import torch
 from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
 PORT = int(sys.argv[1])
-PARENT = int(sys.argv[2])
-def end_with_parent():
-    synchronize = 0x00100000
-    handle = ctypes.windll.kernel32.OpenProcess(synchronize, False, PARENT)
-    if handle:
-        ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
-    os._exit(0)
-
-
-threading.Thread(target=end_with_parent, daemon=True).start()
 
 MODEL = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
 
