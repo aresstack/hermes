@@ -252,6 +252,11 @@ public final class EchoCanceller {
         return 10 * Math.log10(micActive / cleanedActive);
     }
 
+    /** Whether the loudspeakers played anything since this moment, by their own account. */
+    public boolean playedSince(long nanos) {
+        return played.playedSince(nanos);
+    }
+
     /** One line for a log: what the cancellation is doing. */
     public String describe() {
         return String.format(java.util.Locale.GERMANY, "Echo-Unterdrückung: %.1f dB während eigener Wiedergabe",
