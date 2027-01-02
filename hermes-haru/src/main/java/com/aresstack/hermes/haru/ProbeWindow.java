@@ -30,6 +30,8 @@ import javax.swing.UIManager;
 import javax.swing.WindowConstants;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Container;
 import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.Font;
@@ -42,6 +44,7 @@ import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -118,21 +121,77 @@ final class ProbeWindow {
 
     static void open(Path hermes) {
         SwingUtilities.invokeLater(() -> {
-            try {
-                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-            } catch (Exception keepTheUsualLook) {
-                // The window works in any look.
-            }
-            ProbeWindow window = new ProbeWindow(hermes);
             // The window has no console beside it, so a defect shows itself here instead of vanishing.
             Thread.setDefaultUncaughtExceptionHandler((thread, defect) -> SwingUtilities.invokeLater(() ->
-                    JOptionPane.showMessageDialog(window.frame, "Fehler im Programm: " + defect, "Haru",
+                    JOptionPane.showMessageDialog(null, "Fehler im Programm: " + defect, "Haru",
                             JOptionPane.ERROR_MESSAGE)));
-            window.show();
+            ProbeWindow window = new ProbeWindow(hermes);
+            window.build();
+            window.frame.setVisible(true);
         });
     }
 
-    private void show() {
+    /**
+     * Builds the window without showing it and says what it holds: its size, the devices it offers, and every
+     * label or button that has less room than its text needs. For a look at it where nobody sits at the screen.
+     */
+    static String check(Path hermes) throws Exception {
+        StringBuilder found = new StringBuilder();
+        SwingUtilities.invokeAndWait(() -> {
+            ProbeWindow window = new ProbeWindow(hermes);
+            window.build();
+            window.frame.addNotify();
+            window.frame.validate();
+            found.append("Fenster: ").append(window.frame.getWidth()).append(" x ").append(window.frame.getHeight())
+                    .append(", Aussehen: ").append(UIManager.getLookAndFeel().getName()).append('\n');
+            found.append("Zustand: ").append(window.files.getText()).append('\n');
+            found.append("Mikrofon: ").append(items(window.microphone)).append('\n');
+            found.append("Ausgabe: ").append(items(window.output)).append('\n');
+            List<String> cut = new ArrayList<>();
+            cut(window.frame.getContentPane(), cut);
+            found.append("Zu wenig Platz: ").append(cut.isEmpty() ? "nirgends" : String.join("; ", cut)).append('\n');
+            window.frame.dispose();
+        });
+        return found.toString();
+    }
+
+    private static String items(JComboBox<Choice> box) {
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < box.getItemCount(); i++) names.add(box.getItemAt(i).name());
+        return String.join("; ", names);
+    }
+
+    /** Collects the labels, buttons and dropdowns that are narrower or lower than they want to be. */
+    private static void cut(Container container, List<String> cut) {
+        for (Component part : container.getComponents()) {
+            if (part instanceof JLabel || part instanceof JButton || part instanceof JComboBox<?>) {
+                Dimension wants = part.getPreferredSize();
+                String name = part instanceof JLabel label ? label.getText()
+                        : part instanceof JButton button ? button.getText() : "Auswahl";
+                // The arrows of a spinner or a scroll bar are buttons without a word; they are not looked at.
+                boolean looked = part.isVisible() && name != null && !name.isBlank();
+                if (looked && (part.getWidth() < wants.width || part.getHeight() < wants.height)) {
+                    cut.add(name + " (" + part.getWidth() + " x " + part.getHeight() + " statt " + wants.width
+                            + " x " + wants.height + ")");
+                }
+            } else if (part instanceof Container inner) {
+                cut(inner, cut);
+            }
+        }
+    }
+
+    private void build() {
+        try {
+            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            SwingUtilities.updateComponentTreeUI(frame);
+            for (JComponent part : List.of(files, progress, load, place, language, card, maxSeconds, microphone,
+                    output, reference, choose, clear, name, gender, backchannel, otherName, relationship, situation,
+                    persona, talk, state, open, text)) {
+                SwingUtilities.updateComponentTreeUI(part);
+            }
+        } catch (Exception keepTheUsualLook) {
+            // The window works in any look.
+        }
         JPanel top = new JPanel();
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
         top.setBorder(BorderFactory.createEmptyBorder(10, 10, 6, 10));
@@ -178,7 +237,6 @@ final class ProbeWindow {
         frame.setSize(Math.min(1100, screen.width - 40), Math.min(820, screen.height - 80));
         frame.setMinimumSize(new Dimension(900, 560));
         frame.setLocationRelativeTo(null);
-        frame.setVisible(true);
     }
 
     private JComponent filesRow() {

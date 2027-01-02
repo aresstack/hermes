@@ -17,7 +17,8 @@ import java.util.Locale;
  * machine: {@code laden [Ordner]} fetches and checks runtime and model and shows the progress as text;
  * {@code messen Aufnahme.wav [Karte]} holds a conversation in which a recording takes the microphone's place and
  * nothing is played, and writes the same report a real conversation gets; {@code ton [Sekunden] [Gerät]} gives
- * the running output silence, frame by frame as Haru would give it sound, and says whether the device took it.</p>
+ * the running output silence, frame by frame as Haru would give it sound, and says whether the device took it;
+ * {@code fenster} builds the window without showing it and says what it holds.</p>
  */
 public final class HaruProbe {
     private HaruProbe() {
@@ -40,11 +41,15 @@ public final class HaruProbe {
                 boolean questions = arguments.length > 2 && arguments[2].startsWith("rueck");
                 System.exit(measure(hermes, Path.of(arguments[1]), questions ? Cards.QUESTIONS : Cards.FREE) ? 0 : 1);
             }
+            case "fenster" -> {
+                System.out.print(ProbeWindow.check(hermes));
+                System.exit(0);
+            }
             case "ton" -> System.exit(silence(arguments.length > 1 ? Integer.parseInt(arguments[1]) : 40,
                     arguments.length > 2 ? arguments[2] : null) ? 0 : 1);
             default -> {
                 System.err.println("Ohne Wort öffnet sich das Fenster; sonst: laden [Ordner] | messen Aufnahme.wav"
-                        + " [frei|rueckfragen] | ton [Sekunden] [Gerät]");
+                        + " [frei|rueckfragen] | ton [Sekunden] [Gerät] | fenster");
                 System.exit(2);
             }
         }
