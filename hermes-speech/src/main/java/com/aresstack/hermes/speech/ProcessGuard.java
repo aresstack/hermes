@@ -46,18 +46,15 @@ interface ProcessGuard {
         }
     };
 
-    /** The guard of the system this runs on. */
+    /** The guard of the system this runs on. Asking for it costs nothing; what it needs is loaded with its first use. */
     static ProcessGuard ofThisSystem() {
-        if (!System.getProperty("os.name", "").startsWith("Windows")) return NONE;
-        try {
-            return new WindowsJobs(Native.load("kernel32", WindowsJobs.Kernel.class));
-        } catch (LinkageError | RuntimeException unavailable) {
-            return NONE;
-        }
+        return System.getProperty("os.name", "").startsWith("Windows") ? WindowsJobs.ONES : NONE;
     }
 
     /** Windows job objects. */
     final class WindowsJobs implements ProcessGuard {
+        private static final WindowsJobs ONES = new WindowsJobs();
+
         interface Kernel extends StdCallLibrary {
             Pointer CreateJobObjectW(Pointer security, WString name);
 
@@ -82,10 +79,22 @@ interface ProcessGuard {
         private static final int LIMIT_FLAGS = 16;
         private static final int KILL_ON_JOB_CLOSE = 0x2000;
 
-        private final Kernel kernel;
+        private Kernel kernel;
+        private boolean unavailable;
 
-        WindowsJobs(Kernel kernel) {
-            this.kernel = kernel;
+        private WindowsJobs() {
+        }
+
+        private synchronized Kernel kernel() {
+            if (kernel == null && !unavailable) {
+                try {
+                    kernel = Native.load("kernel32", Kernel.class);
+                } catch (LinkageError | RuntimeException missing) {
+                    unavailable = true;
+                    LOG.warning("Ohne Job-Objekte: " + missing);
+                }
+            }
+            return kernel;
         }
 
         private static WString named(String name) {
@@ -94,6 +103,8 @@ interface ProcessGuard {
 
         @Override
         public Hold create(String name) {
+            Kernel kernel = kernel();
+            if (kernel == null) return null;
             Pointer job = kernel.CreateJobObjectW(null, named(name));
             if (job == null) {
                 LOG.warning("Kein Job-Objekt für " + name + " (Windows-Fehler " + Native.getLastError() + ")");
@@ -108,19 +119,22 @@ interface ProcessGuard {
                     return null;
                 }
             }
-            return new Job(job);
+            return new Job(kernel, job);
         }
 
         @Override
         public Hold open(String name) {
-            Pointer job = kernel.OpenJobObjectW(JOB_OBJECT_QUERY, false, named(name));
-            return job == null ? null : new Job(job);
+            Kernel kernel = kernel();
+            Pointer job = kernel == null ? null : kernel.OpenJobObjectW(JOB_OBJECT_QUERY, false, named(name));
+            return job == null ? null : new Job(kernel, job);
         }
 
-        private final class Job implements Hold {
+        private static final class Job implements Hold {
+            private final Kernel kernel;
             private Pointer job;
 
-            Job(Pointer job) {
+            Job(Kernel kernel, Pointer job) {
+                this.kernel = kernel;
                 this.job = job;
             }
 

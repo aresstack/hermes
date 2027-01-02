@@ -86,7 +86,11 @@ public final class TestCard {
         Set<String> places = new LinkedHashSet<>();
         for (Class<?> needed : List.of(program, GraphicsCard.class, com.google.gson.JsonObject.class,
                 com.sun.jna.Native.class)) {
-            places.add(new File(needed.getProtectionDomain().getCodeSource().getLocation().getPath()).getPath());
+            try {
+                places.add(Path.of(needed.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
+            } catch (java.net.URISyntaxException impossible) {
+                throw new IllegalStateException(impossible);
+            }
         }
         List<String> command = new ArrayList<>(List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(), "--enable-preview",

@@ -90,8 +90,8 @@ public final class GraphicsCard {
     private static final Duration TURN = Duration.ofSeconds(60);
     /** A program that ends does not wait long for the others. */
     private static final Duration LAST_TURN = Duration.ofSeconds(5);
-    /** A model used within this time is in use: between two sentences of a conversation nobody takes it away. */
-    private static final Duration IN_USE = Duration.ofSeconds(30);
+    /** A model used within this time is in use, so nobody takes it away between two sentences. */
+    private static final Duration IN_USE = Duration.ofSeconds(10);
     /** How long a model that was just started counts as still taking its memory. */
     private static final Duration LOADING = Duration.ofMinutes(3);
     /** So much of the desktop's own graphics memory Windows moves out of the way without anyone noticing. */
@@ -171,9 +171,11 @@ public final class GraphicsCard {
     /**
      * One program's share in a model.
      *
-     * @param used when it last used the model, in milliseconds; 0 when it only has it ready
+     * @param used when it last used the model, in milliseconds: 0 when it only has it ready, and {@link #HELD}
+     *             while it needs it without a break
      */
     private record User(String program, long used) {
+        static final long HELD = Long.MAX_VALUE;
     }
 
     /**
@@ -303,7 +305,7 @@ public final class GraphicsCard {
                 loading = true;
             }
             if (!loaded.shared()) continue;
-            if (System.currentTimeMillis() - lastUsed(loaded.id()) < inUse.toMillis()) used += loaded.megabytes();
+            if (lastUsed(loaded.id()) > System.currentTimeMillis() - inUse.toMillis()) used += loaded.megabytes();
             else idle.add(loaded);
         }
         long wanted = model.megabytes() - SLACK;
@@ -561,6 +563,7 @@ public final class GraphicsCard {
         private final Path file;
         private final boolean started;
         private volatile boolean used;
+        private volatile boolean held;
         private volatile long noted = System.nanoTime();
         private boolean left;
 
@@ -612,13 +615,27 @@ public final class GraphicsCard {
         public void used() {
             long now = System.nanoTime();
             // Often enough to count as in use, and not with every request.
-            if (used && now - noted < inUse.toNanos() / 6) return;
+            if (held || used && now - noted < inUse.toNanos() / 6) return;
             used = true;
             noted = now;
+            note(System.currentTimeMillis());
+        }
+
+        /**
+         * Says that the model is needed without a break, used or not, e.g. as long as a microphone is open, or that
+         * this is over.
+         */
+        public void held(boolean on) {
+            if (held == on) return;
+            held = on;
+            note(on ? User.HELD : System.currentTimeMillis());
+        }
+
+        private synchronized void note(long time) {
             try {
                 // Only into the file that is there: a model that was taken off the card has no users any more.
-                Files.writeString(file, user(System.currentTimeMillis()), StandardCharsets.UTF_8,
-                        StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                Files.writeString(file, user(time), StandardCharsets.UTF_8, StandardOpenOption.WRITE,
+                        StandardOpenOption.TRUNCATE_EXISTING);
             } catch (IOException gone) {
                 // The next request finds out.
             }

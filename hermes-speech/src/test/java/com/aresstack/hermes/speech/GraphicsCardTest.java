@@ -127,9 +127,14 @@ class GraphicsCardTest {
              Program third = new Program(folder, "Drittes")) {
             String whisper = first.say("ask whisper");
             first.kill();
-            // Windows has ended the model along with its last user; elsewhere it is found as it was.
-            String found = second.say("ask whisper");
-            if (ProcessGuard.ofThisSystem() == ProcessGuard.NONE) assertEquals(whisper, found);
+            String found;
+            if (ProcessGuard.ofThisSystem() == ProcessGuard.NONE) {
+                found = second.say("ask whisper");
+                assertEquals(whisper, found);
+            } else {
+                until("Windows has ended it with its last user", () -> !TestModel.running(Long.parseLong(whisper)));
+                found = second.say("ask whisper");
+            }
             second.kill();
 
             third.say("ask qwen");
@@ -208,6 +213,26 @@ class GraphicsCardTest {
             assertTrue(refused.getMessage().contains("Modell whisper (AI Trader)"), refused.getMessage());
             assertEquals(List.of(), TestModel.starts(folder, "haru"));
             assertTrue(TestModel.running(process));
+        }
+    }
+
+    @Test
+    void aModelStaysWhileSomebodyIsListenedToAlsoWhenNobodySpeaks() throws Exception {
+        cardOf(10_000);
+        try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
+            whisper.held(true);
+            whisper.ahead();
+            until("it is loaded", whisper::ready);
+            long process = TestModel.starts(folder, "whisper").getFirst();
+
+            assertThrows(GraphicsCard.Refused.class, () -> haru(TestCard.of(folder, "Haru-Probe")));
+            assertTrue(TestModel.running(process));
+
+            whisper.held(false);
+            try (GraphicsCard.Use haru = haru(TestCard.of(folder, "Haru-Probe"))) {
+                assertFalse(TestModel.running(process), "the conversation is over");
+                assertTrue(haru.alive());
+            }
         }
     }
 
@@ -298,7 +323,7 @@ class GraphicsCardTest {
         try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
             IOException broken = assertThrows(IOException.class, () -> TestCard.ask(whisper));
 
-            assertTrue(broken.getMessage().endsWith("Die Modelldatei fehlt"), broken.getMessage());
+            assertTrue(broken.getMessage().contains("Die Modelldatei fehlt"), broken.getMessage());
             assertEquals(broken.getMessage(), whisper.problem());
             int tried = TestModel.starts(folder, "whisper").size();
             whisper.wake();

@@ -56,6 +56,7 @@ final class ModelServer implements AutoCloseable {
     private volatile Thread worker;
     /** True while somebody needs the model that is being loaded; false while it is only loaded ahead. */
     private volatile boolean wanted;
+    private volatile boolean held;
     private volatile String problem;
     /** When the model may be loaded again without anybody waiting for it, as {@link System#nanoTime()}. */
     private volatile long notBefore = System.nanoTime();
@@ -110,6 +111,16 @@ final class ModelServer implements AutoCloseable {
         if (ready() || System.nanoTime() - fullUntil < 0) return;
         wanted = true;
         inBackground();
+    }
+
+    /**
+     * Says that the model is needed without a break from now on, or no longer: until then no other one takes its
+     * place. Loads nothing.
+     */
+    synchronized void held(boolean on) {
+        held = on;
+        GraphicsCard.Use running = use;
+        if (running != null) running.held(on);
     }
 
     private synchronized void inBackground() {
@@ -242,6 +253,9 @@ final class ModelServer implements AutoCloseable {
                 firstRequest.on(found.port());
                 found.loaded();
                 if (wanted) found.used();
+                synchronized (this) {
+                    if (held) found.held(true);
+                }
                 found.whenEnded(() -> ended(found));
                 ready = true;
                 return;

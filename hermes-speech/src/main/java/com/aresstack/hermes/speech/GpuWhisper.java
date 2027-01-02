@@ -136,6 +136,14 @@ public final class GpuWhisper implements AutoCloseable {
         return false;
     }
 
+    /**
+     * Says that somebody is being listened to from now on, or no longer: meanwhile the model stays on the graphics
+     * card, whatever else would like to have its place, also when nobody is saying anything.
+     */
+    void listening(boolean on) {
+        server.held(on);
+    }
+
     /** One line for the status tool. */
     public String describe() {
         if (installed()) {
