@@ -62,9 +62,11 @@ for that.
   of overfilling the card, which would make everything on it slow: the recognition on the processor and the Piper
   voices take over, and `status` says what fills the card.
 
-Recognition, Qwen3-TTS and Chatterbox work this way (`GraphicsCard`, `ModelServer`). Orpheus lies in Ollama, which
-loads it once for all programs by itself; the Piper voices and the recognition that stands by use the processor. A
-new model that comes with an HTTP server of its own needs only the call that starts it.
+Recognition, Qwen3-TTS and Chatterbox work this way (`GraphicsCard`, `ModelServer`). Haru holds one conversation at
+a time and serves only the program that began it, so a second program is told who has it; it gets its room the same
+way, and when there is too little even then, the user is told before and decides. Orpheus lies in Ollama, which loads
+it once for all programs by itself; the Piper voices and the recognition that stands by use the processor. A new
+model that comes with an HTTP server of its own needs only the call that starts it.
 
 The program must run on Java 21 with `--enable-preview --add-modules=jdk.incubator.vector
 --enable-native-access=ALL-UNNAMED`, as the service does. `gradlew publishToMavenLocal` publishes
@@ -255,7 +257,8 @@ tools\haru.cmd
 opens its window (it builds the program first when the sources changed, and finds Java 21 by itself): fetching
 with size, progress and cancel; the folder; language; the character card, of which two come with it, one for a
 free conversation and one that only asks back and states nothing; the longest duration (900 s, and a graphics
-card that is too full for it is reported, the limit is never lowered silently); microphone and output device; a
+card that is too full for it, also without the models that nobody is using, is reported, the limit is never lowered
+silently); microphone and output device; a
 reference recording. The microphone is open from the beginning of a conversation to its end. A conversation
 leaves a folder under `gespraeche` with both sides as WAV files, the computing time of every frame, and a report:
 median and 99th percentile of the computing time per frame, frames left out because the voice fell behind, gaps

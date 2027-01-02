@@ -116,7 +116,7 @@ final class ProbeWindow {
 
     private ProbeWindow(Path hermes) {
         this.hermes = hermes;
-        this.haru = new HaruVoice(HaruVoice.place(hermes), downloads);
+        this.haru = HaruProbe.haru(hermes, downloads);
     }
 
     static void open(Path hermes) {
@@ -435,7 +435,7 @@ final class ProbeWindow {
         try {
             Path chosen = chooser.getSelectedFile().toPath();
             HaruVoice.place(hermes, chosen);
-            haru = new HaruVoice(HaruVoice.place(hermes), downloads);
+            haru = HaruProbe.haru(hermes, downloads);
             refresh();
         } catch (IOException | RuntimeException failed) {
             JOptionPane.showMessageDialog(frame, "Der Ablageort ließ sich nicht merken: " + failed.getMessage(),

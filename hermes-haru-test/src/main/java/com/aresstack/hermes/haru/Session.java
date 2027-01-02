@@ -62,16 +62,14 @@ final class Session {
     }
 
     /**
-     * Why the graphics card may be too full for the conversation, in the user's words; null when it has room or
-     * cannot be asked.
+     * Why the graphics card may be too full for the conversation, in the user's words; null when it has room, or
+     * gets it from models that nobody is using, or cannot be asked.
      */
     static String shortage(HaruVoice haru, int maxSeconds) {
-        GraphicsMemory.Use use = GraphicsMemory.now();
-        long needed = haru.graphicsMemory(maxSeconds);
-        if (use == null || use.free() >= needed) return null;
+        String shortage = haru.shortage(maxSeconds);
+        if (shortage == null) return null;
         List<String> holders = GraphicsMemory.holders(4);
-        return "Auf der Grafikkarte sind " + GraphicsMemory.gigabytes(use.free()) + " frei, Haru braucht für ein "
-                + "Gespräch von " + maxSeconds + " Sekunden geschätzt " + GraphicsMemory.gigabytes(needed) + "."
+        return shortage
                 + (holders.isEmpty() ? "" : " Belegt ist der Speicher vor allem von: " + String.join(", ", holders) + ".")
                 + " Mit so wenig freiem Speicher rechnet Haru langsamer, und das Gespräch kann stocken.";
     }

@@ -47,6 +47,11 @@ class ArrivingTest {
             pieces.add(BROKEN);
         }
 
+        /** How many pieces nobody has read yet. */
+        int queued() {
+            return pieces.size();
+        }
+
         @Override public int read(char[] target, int offset, int length) throws IOException {
             if (over) return -1;
             while (at >= current.length()) {
@@ -161,6 +166,20 @@ class ArrivingTest {
         assertEquals(List.of("Erster Satz."), said);
         assertNotNull(thrown.get(), "der Abbruch des Schreibers erreicht den Sprecher");
         assertTrue(thrown.get() instanceof IOException);
+    }
+
+    @Test void whenNobodyListensTheReadingThreadStops() throws Exception {
+        Written text = new Written();
+        List<String> said = new CopyOnWriteArrayList<>();
+        AtomicReference<Exception> thrown = new AtomicReference<>();
+        text.add("Eins. ");
+        Thread voice = speaking(text, said::isEmpty, said, thrown, null);
+        voice.join(5000);
+        assertFalse(voice.isAlive());
+        Thread.sleep(300); // the reading thread is interrupted and lets the text go
+        text.add("Zwei.");
+        Thread.sleep(300);
+        assertEquals(1, text.queued(), "der Lesefaden liest weiter, obwohl niemand mehr zuhört");
     }
 
     @Test void whenNobodyListensAnyMoreTheRestIsDropped() throws Exception {

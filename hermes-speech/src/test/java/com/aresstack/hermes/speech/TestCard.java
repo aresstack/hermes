@@ -39,17 +39,17 @@ public final class TestCard {
                 () -> memory(folder), inUse);
     }
 
-    /** Total and free megabytes; null when the test does not say how large the card is. */
-    private static long[] memory(Path folder) {
+    /** What is in use; null when the test does not say how many megabytes the card has. */
+    private static GraphicsMemory.Use memory(Path folder) {
         try {
             if (!Files.exists(folder.resolve("total.txt"))) return null;
             long total = Long.parseLong(Files.readString(folder.resolve("total.txt")).strip());
-            long free = total;
+            long used = 0;
             for (Path taken : list(folder.resolve("memory"))) {
                 long pid = Long.parseLong(taken.getFileName().toString());
-                if (TestModel.running(pid)) free -= Long.parseLong(Files.readString(taken).strip());
+                if (TestModel.running(pid)) used += Long.parseLong(Files.readString(taken).strip());
             }
-            return new long[]{total, free};
+            return new GraphicsMemory.Use(used << 20, total << 20);
         } catch (IOException unreadable) {
             throw new java.io.UncheckedIOException(unreadable);
         }
@@ -79,6 +79,17 @@ public final class TestCard {
     static long ask(ModelServer server) throws IOException, InterruptedException {
         return Long.parseLong(new String(server.post(server.port(), "/ask", "text/plain", new byte[0],
                 Duration.ofSeconds(20)), StandardCharsets.UTF_8));
+    }
+
+    /** A program file that runs a class of the tests, for what starts a program by its file. */
+    static Path program(Path folder, Class<?> program) throws IOException {
+        boolean windows = System.getProperty("os.name", "").startsWith("Windows");
+        StringBuilder call = new StringBuilder(windows ? "@" : "#!/bin/sh\nexec ");
+        for (String word : java(program).command()) call.append('"').append(word).append("\" ");
+        Path file = folder.resolve(program.getSimpleName() + (windows ? ".cmd" : ".sh"));
+        Files.writeString(file, call.append(windows ? "%*\r\n" : "\"$@\"\n"));
+        file.toFile().setExecutable(true);
+        return file;
     }
 
     /** The call that runs a class of the tests in a process of its own. */
@@ -151,7 +162,7 @@ public final class TestCard {
 
     /**
      * A program that uses models of the card in the folder: {@code ask <model>}, {@code ahead <model>},
-     * {@code ready <model>}, {@code leave <model>}, {@code describe}, {@code end}. Every model takes 4,000 MB.
+     * {@code ready <model>}, {@code leave <model>}, {@code describe}, {@code end}. Every model takes 4 GB.
      */
     public static void main(String[] arguments) throws Exception {
         Path folder = Path.of(arguments[0]);
@@ -162,7 +173,7 @@ public final class TestCard {
         for (String line; (line = commands.readLine()) != null; ) {
             String[] words = line.split(" ");
             ModelServer model = words.length < 2 ? null
-                    : models.computeIfAbsent(words[1], id -> server(folder, card, id, 4_000, 500));
+                    : models.computeIfAbsent(words[1], id -> server(folder, card, id, 4_096, 500));
             try {
                 switch (words[0]) {
                     case "ask" -> answers.println(ask(model));

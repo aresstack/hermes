@@ -38,10 +38,11 @@ final class Arriving {
         record Delivery(String text, IOException brokenOff) {
         }
         BlockingQueue<Delivery> arrived = new LinkedBlockingQueue<>();
+        java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
         Thread reads = new Thread(() -> {
             char[] chunk = new char[512];
             try {
-                for (int read; (read = arriving.read(chunk)) >= 0; ) {
+                for (int read; !over.get() && (read = arriving.read(chunk)) >= 0; ) {
                     if (read > 0) arrived.add(new Delivery(new String(chunk, 0, read), null));
                 }
                 arrived.add(new Delivery(null, null));
@@ -53,24 +54,30 @@ final class Arriving {
         }, "hermes-arriving");
         reads.setDaemon(true);
         reads.start();
-        StringBuilder waiting = new StringBuilder();
-        while (on.getAsBoolean()) {
-            Delivery next = arrived.poll(STALL_MILLIS, TimeUnit.MILLISECONDS);
-            if (next == null) {
-                // The writer is pausing. A sentence that has its end is said now; half a sentence waits on.
-                if (waiting.length() > 0 && STALLED_END.matcher(waiting).find()) {
-                    for (String done : Voice.sentences(waiting.toString())) sentence.accept(done);
-                    waiting.setLength(0);
+        try {
+            StringBuilder waiting = new StringBuilder();
+            while (on.getAsBoolean()) {
+                Delivery next = arrived.poll(STALL_MILLIS, TimeUnit.MILLISECONDS);
+                if (next == null) {
+                    // The writer is pausing. A sentence that has its end is said now; half a sentence waits on.
+                    if (waiting.length() > 0 && STALLED_END.matcher(waiting).find()) {
+                        for (String done : Voice.sentences(waiting.toString())) sentence.accept(done);
+                        waiting.setLength(0);
+                    }
+                    continue;
                 }
-                continue;
+                if (next.text() == null) {
+                    if (next.brokenOff() != null) throw next.brokenOff();
+                    for (String done : Voice.sentences(waiting.toString())) sentence.accept(done);
+                    return;
+                }
+                waiting.append(next.text());
+                for (String done : Voice.complete(waiting)) sentence.accept(done);
             }
-            if (next.text() == null) {
-                if (next.brokenOff() != null) throw next.brokenOff();
-                for (String done : Voice.sentences(waiting.toString())) sentence.accept(done);
-                return;
-            }
-            waiting.append(next.text());
-            for (String done : Voice.complete(waiting)) sentence.accept(done);
+        } finally {
+            // Nobody takes another sentence: the reading thread must not go on draining the writer.
+            over.set(true);
+            reads.interrupt();
         }
     }
 }
