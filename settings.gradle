@@ -4,3 +4,5 @@ rootProject.name = 'hermes'
 include 'hermes-speech'
 // The MCP service for an outside assistant (started by the AresStack webserver): an application of the library.
 include 'hermes-server'
+// Haru on its own: the test program for the voice that listens and speaks at the same time.
+include 'hermes-haru-test'
