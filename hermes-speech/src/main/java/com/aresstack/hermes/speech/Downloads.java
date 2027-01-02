@@ -10,6 +10,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -19,12 +20,25 @@ import java.util.Map;
 
 /**
  * Fetches model files Hermes needs once, in the background, and can say how far it is. A file appears under its final
- * name only when it is complete; an interrupted download leaves a {@code .part} file that the next start replaces.
+ * name only when it is complete; an interrupted download leaves a {@code .part} file. The next start replaces it,
+ * or goes on where it ended when the source never changes ({@link File#unchanging()}).
  */
 public final class Downloads {
-    /** One file to fetch. */
-    public record File(URI source, Path target) {
+    /**
+     * One file to fetch.
+     *
+     * @param unchanging the source gives the same bytes for ever, e.g. one fixed version whose checksum the caller
+     *                   checks afterwards: a download that was interrupted is continued instead of begun again,
+     *                   and one that breaks off is taken up a few times by itself
+     */
+    public record File(URI source, Path target, boolean unchanging) {
+        public File(URI source, Path target) {
+            this(source, target, false);
+        }
     }
+
+    /** How often a broken transfer from an unchanging source is taken up again before it counts as failed. */
+    private static final int RETRIES = 4;
 
     private record Job(String label, long done, long total, String error, boolean finished) {
     }
@@ -82,24 +96,23 @@ public final class Downloads {
             for (File file : files) {
                 Files.createDirectories(file.target().getParent());
                 Path part = file.target().resolveSibling(file.target().getFileName() + ".part");
-                HttpResponse<InputStream> response = http.send(HttpRequest.newBuilder(file.source())
-                        .header("User-Agent", "hermes").GET().build(), HttpResponse.BodyHandlers.ofInputStream());
-                if (response.statusCode() != 200) {
-                    response.body().close();
-                    throw new IOException("HTTP " + response.statusCode() + " für " + file.source());
-                }
-                long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-                try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(part)) {
-                    byte[] buffer = new byte[1 << 16];
-                    long fileDone = 0;
-                    for (int read; (read = in.read(buffer)) > 0; ) {
-                        if (cancelled.contains(label)) throw new InterruptedException();
-                        out.write(buffer, 0, read);
-                        fileDone += read;
-                        report(label, done + fileDone, whole > 0 ? whole : length < 0 ? -1 : done + length, null, false);
+                for (int attempt = 0; ; attempt++) {
+                    long before = Files.isRegularFile(part) ? Files.size(part) : 0;
+                    try {
+                        transfer(label, file, part, done, whole);
+                        break;
+                    } catch (Refused refused) {
+                        throw refused;
+                    } catch (IOException broken) {
+                        // Only where going on is safe, and only while each attempt brings something.
+                        long now = Files.isRegularFile(part) ? Files.size(part) : 0;
+                        if (!file.unchanging() || cancelled.contains(label)) throw broken;
+                        if (now <= before && attempt >= RETRIES) throw broken;
+                        if (now > before) attempt = 0;
+                        Thread.sleep(2_000);
                     }
-                    done += fileDone;
                 }
+                done += Files.size(part);
                 Files.move(part, file.target(), StandardCopyOption.REPLACE_EXISTING);
             }
             report(label, done, done, null, true);
@@ -111,6 +124,67 @@ public final class Downloads {
             report(label, done, -1, "abgebrochen", true);
         }
         return false;
+    }
+
+    /** The source answered, and its answer is no: asking again changes nothing. */
+    private static final class Refused extends IOException {
+        Refused(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Writes one file into its {@code .part}, from the start or, for an unchanging source, from where an earlier
+     * transfer ended.
+     *
+     * @param done  the bytes of the files before this one
+     * @param whole the bytes of all files of the label, or -1 when unknown
+     */
+    private void transfer(String label, File file, Path part, long done, long whole)
+            throws IOException, InterruptedException {
+        long have = file.unchanging() && Files.isRegularFile(part) ? Files.size(part) : 0;
+        HttpResponse<InputStream> response = ask(file, have);
+        if (have > 0 && response.statusCode() == 416) {
+            // The part is as long as the file or longer, so it is not what the source has: begin again.
+            response.body().close();
+            have = 0;
+            response = ask(file, 0);
+        }
+        int status = response.statusCode();
+        if (status != 200 && !(status == 206 && have > 0)) {
+            response.body().close();
+            throw new Refused(status == 401 || status == 403
+                    ? "Die Quelle verlangt eine Anmeldung (HTTP " + status + "). Hermes meldet sich dort nicht an: "
+                    + file.source()
+                    : "HTTP " + status + " für " + file.source());
+        }
+        // A source that ignores the wish for the rest sends the whole file again.
+        if (status == 200) have = 0;
+        long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+        long total = whole > 0 ? whole : length < 0 ? -1 : done + have + length;
+        try (InputStream in = response.body();
+             OutputStream out = have > 0
+                     ? Files.newOutputStream(part, StandardOpenOption.WRITE, StandardOpenOption.APPEND)
+                     : Files.newOutputStream(part)) {
+            byte[] buffer = new byte[1 << 16];
+            long fileDone = have;
+            report(label, done + fileDone, total, null, false);
+            for (int read; (read = in.read(buffer)) > 0; ) {
+                if (cancelled.contains(label)) throw new InterruptedException();
+                out.write(buffer, 0, read);
+                fileDone += read;
+                report(label, done + fileDone, total, null, false);
+            }
+            if (length >= 0 && fileDone - have != length) {
+                throw new IOException("Die Übertragung brach ab: " + file.source());
+            }
+        }
+    }
+
+    private HttpResponse<InputStream> ask(File file, long from) throws IOException, InterruptedException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(file.source()).header("User-Agent", "hermes").GET();
+        if (from > 0) request.header("Range", "bytes=" + from + "-");
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
     }
 
     /** Records a failure that happened after the download, e.g. a checksum that does not match. */
