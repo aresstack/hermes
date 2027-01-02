@@ -105,7 +105,7 @@ class HaruVoiceTest {
         return new HaruVoice(home.resolve("haru"), downloads, new HuggingFace(origin),
                 new SpeechCpp.Release("9.9.9", origin + "/speech.zip", archiveChecksum, archive.length, "speech"),
                 new ModelFile.Pin("jemand/Haru-Test", REVISION, "haru.gguf", model.length, modelChecksum),
-                TestCard.of(home, "Haru-Versuchsprogramm"), (onCard, program, file, device, options, log) ->
+                TestCard.of(home, "Haru-Testprogramm"), (onCard, program, file, device, options, log) ->
                         starter.start(onCard, program, file, device, options, log));
     }
 

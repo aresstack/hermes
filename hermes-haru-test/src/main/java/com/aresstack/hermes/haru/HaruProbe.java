@@ -27,7 +27,7 @@ public final class HaruProbe {
 
     /** Haru where it lies on this machine, under the name by which other programs read who has it loaded. */
     static HaruVoice haru(Path hermes, Downloads downloads) {
-        return new HaruVoice(HaruVoice.place(hermes), downloads, GraphicsCard.ofThisComputer("Haru-Versuchsprogramm"));
+        return new HaruVoice(HaruVoice.place(hermes), downloads, GraphicsCard.ofThisComputer("Haru-Testprogramm"));
     }
 
     public static void main(String[] arguments) throws Exception {
