@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.LongSupplier;
 
 /**
  * The loudspeaker as a running sound: it plays frame after frame without a break between them, which a
@@ -24,7 +25,9 @@ import java.util.List;
  * its loudspeaker mode (24.12.2026). Elsewhere it plays through Java Sound.</p>
  *
  * <p>A frame that comes a little late must still find sound playing, so a short silence goes ahead of the first
- * frame and of every frame that finds the device run dry; such a moment counts as a gap.</p>
+ * frame and of every frame that finds the device run dry; such a moment counts as a gap. The first frame of a
+ * conversation is there before anything was computed, the second only after the voice has computed it: what that
+ * took from the silence is filled up once, so that the cushion is whole whatever the computing takes.</p>
  *
  * <p>What it plays is reported to {@link PlayedSound}, so that the echo cancellation can take it out of the
  * microphone.</p>
@@ -32,6 +35,8 @@ import java.util.List;
 public final class LiveLoudspeaker implements LiveConversation.Sink {
     /** The silence that goes ahead: what a frame may come late without a gap, and what the voice is heard later. */
     static final int CUSHION_MILLIS = 120;
+    /** Less than this missing from the cushion is not worth a break in the sound. */
+    private static final int SPARED_MILLIS = 10;
 
     /** The device itself; tests put one of their own here. */
     interface Line {
@@ -49,10 +54,15 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
     private final Line line;
     private final int rate;
     private final PlayedSound played;
+    private final LongSupplier clock;
     private PlayedSound.Clip clip;
     private boolean begun;
     private int gaps;
     private boolean closed;
+    /** Since the device last began: when that was, the samples given to it, and the frames among them. */
+    private long started;
+    private long given;
+    private int frames;
 
     /**
      * The names of the output devices the user can choose from, as {@link #open(String, int)} takes them; empty
@@ -98,9 +108,15 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
     }
 
     LiveLoudspeaker(Line line, int rate, PlayedSound played) {
+        this(line, rate, played, System::nanoTime);
+    }
+
+    /** @param clock the time in nanoseconds; tests put one of their own here */
+    LiveLoudspeaker(Line line, int rate, PlayedSound played, LongSupplier clock) {
         this.line = line;
         this.rate = rate;
         this.played = played;
+        this.clock = clock;
     }
 
     /** Which device plays, for the user. */
@@ -116,15 +132,21 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
     @Override
     public synchronized void play(float[] frame) throws IOException {
         if (closed) return;
+        long now = clock.getAsLong();
+        int cushion = rate * CUSHION_MILLIS / 1000;
         if (line.dry()) {
             if (begun) gaps++;
             // The device begins anew, so what follows has a clock of its own for whoever subtracts it.
-            long now = System.nanoTime();
             if (clip != null) clip.ends(now);
             clip = played.begins(rate, now);
-            float[] cushion = new float[rate * CUSHION_MILLIS / 1000];
-            line.write(new byte[cushion.length * 2]);
-            clip.add(cushion);
+            started = now;
+            given = 0;
+            frames = 0;
+            silence(cushion);
+        } else if (frames == 1) {
+            // What is still waiting in the device shows how long the voice took for this frame.
+            long waiting = given - (now - started) * rate / 1_000_000_000L;
+            if (waiting < cushion - rate * SPARED_MILLIS / 1000) silence((int) (cushion - Math.max(0, waiting)));
         }
         begun = true;
         ByteBuffer pcm = ByteBuffer.allocate(frame.length * 2).order(ByteOrder.LITTLE_ENDIAN);
@@ -133,6 +155,15 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
         }
         line.write(pcm.array());
         clip.add(frame);
+        given += frame.length;
+        frames++;
+    }
+
+    /** Gives the device silence and tells whoever subtracts the played sound. */
+    private void silence(int samples) throws IOException {
+        line.write(new byte[samples * 2]);
+        clip.add(new float[samples]);
+        given += samples;
     }
 
     @Override
@@ -147,7 +178,7 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
         closed = true;
         line.close();
         // What was still waiting in the device is cut off and was never heard.
-        long now = System.nanoTime();
+        long now = clock.getAsLong();
         if (clip != null) clip.ends(now);
         played.silenced(now);
     }
