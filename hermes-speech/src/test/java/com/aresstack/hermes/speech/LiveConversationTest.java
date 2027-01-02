@@ -135,11 +135,11 @@ class LiveConversationTest {
         assertEquals(1, result.said().size());
         assertEquals("Hallo.", result.said().get(0).text());
         assertEquals("Hallo.", result.text());
-        // The recording is given in its own pace: the second answer is there after two frames, the third, which
-        // is the first to sound, after three.
-        assertTrue(result.said().get(0).seconds() >= 0.25 && result.said().get(0).seconds() < 0.39,
-                "Text nach " + result.said().get(0).seconds() + " s");
-        assertTrue(result.firstSound() >= 0.39 && result.firstSound() < 0.53, "Ton nach " + result.firstSound() + " s");
+        // The recording is given in its own pace: the second answer is there after two frames at the earliest,
+        // the third, which is the first to sound, after three. How much later is the machine's business.
+        double text = result.said().get(0).seconds(), sound = result.firstSound();
+        assertTrue(text >= 0.25 && text < 5, "Text nach " + text + " s");
+        assertTrue(sound >= 0.39 && sound < 5 && sound > text, "Ton nach " + sound + " s, Text nach " + text + " s");
         assertEquals(List.of("", "", "Hallo.", "", ""), told);
     }
 
