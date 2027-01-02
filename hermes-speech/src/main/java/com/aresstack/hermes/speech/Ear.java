@@ -159,6 +159,7 @@ public final class Ear {
     }
 
     /** Takes the loudspeakers' own sound out of every frame before anything listens to it. */
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(Ear.class.getName());
     private final EchoCanceller echo = new EchoCanceller(RATE, PlayedSound.LOUDSPEAKERS);
     /** Ends the recording that is running, for {@link #stop}; null while the microphone is closed. */
     private volatile Runnable hearing;
@@ -430,6 +431,7 @@ public final class Ear {
                 int frameSamples = Math.round(rate / 50); // 20 ms
                 byte[] frame = new byte[frameSamples * 2];
                 float[] raw = new float[frameSamples];
+                long begun = System.nanoTime();
                 take.begin(RATE);
                 boolean more = true;
                 while (more) {
@@ -460,6 +462,8 @@ public final class Ear {
                     }
                 }
                 line.stop();
+                // The damping of the room, measured in passing: how much of the own playback was taken out.
+                if (echo.playedSince(begun)) LOG.info(echo.describe());
                 return take.soFar();
             } catch (LineUnavailableException | IllegalArgumentException | SecurityException unavailable) {
                 last = unavailable instanceof LineUnavailableException known ? known
