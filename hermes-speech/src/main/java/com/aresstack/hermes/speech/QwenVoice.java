@@ -1,80 +1,108 @@
 package com.aresstack.hermes.speech;
 
+import com.google.gson.JsonObject;
+
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.stream.Stream;
+import java.util.Set;
 
 /**
  * Qwen3-TTS CustomVoice (Alibaba Qwen, Apache 2.0): nine speakers in one model, computed on the graphics card by
- * a small Python server that Hermes starts on a loopback port and that keeps the model loaded for all programs
- * that speak with it ({@link ModelServer}), as with Chatterbox ({@link NeuralVoice}). Under Windows the model
- * needs PyTorch; there is no runtime without Python for Windows yet.
+ * speech.cpp ({@link SpeechCpp}). Its server keeps the model loaded behind a loopback port for all programs that
+ * speak with it ({@link ModelServer}). Needs no Python.
  *
- * <p>Runtime and model are fetched only when the user asks ({@link #install()}): the Python environment with
- * PyTorch for CUDA 12.8 goes to {@code ~/.hermes/qwen}, sharing uv, its cache and the Python of Chatterbox's
- * folder {@code ~/.hermes/tts}, so that what is there already is not fetched twice; the model comes file by file
- * from Hugging Face.</p>
- *
- * <p>Not yet run on a real machine: written against the published interfaces of faster-qwen3-tts.</p>
+ * <p>Runtime and model are fetched only when the user asks ({@link #install()}), each in one fixed version and used
+ * only after its SHA-256 has been checked. They lie in {@code ~/.hermes/qwen}.</p>
  */
 public final class QwenVoice implements Generator {
-    private static final String SCRIPT = "qwen_server.py";
-    /** faster-qwen3-tts on PyPI, the release of the day this was written. */
-    static final String PACKAGE = "faster-qwen3-tts==0.5.4";
-    /** The same pinned uv as tools/install-chatterbox.ps1: astral-sh/uv 0.14.0, checked against its SHA-256. */
-    static final String UV_ARCHIVE = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip";
-    static final String UV_SHA256 = "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f";
+    /** The 8-bit files as speech.cpp 0.21.0's catalogue names them, converted by speech.cpp's author. */
+    static final ModelFile.Pin LARGE = new ModelFile.Pin("sakasegawa/Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+            "a72e6c6575d67652488cdffc1c863215a9899978", "Qwen3-TTS-12Hz-1.7B-CustomVoice-Q8_0.gguf", 2_287_780_352L,
+            "1bc0ef69547c003507b6536639a6080c8856382f4d0963b15d4475528330592d");
+    static final ModelFile.Pin SMALL = new ModelFile.Pin("sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF",
+            "fd9df9364613a92a86b4137074bc281204823033", "Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf", 1_213_534_464L,
+            "f606ea3981aa42762b16db9a94826d2d560eb60f0b102001618f40d5a2f78cc6");
+    private static final Map<String, ModelFile.Pin> MODELS = Map.of(
+            "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", LARGE, "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", SMALL);
+    /** The system property that names the device for speech.cpp, see {@link #device()}. */
+    static final String DEVICE_PROPERTY = "hermes.qwen.device";
     /** The women first: they are what this generator is used for beside Orpheus. Native languages in the docs. */
     private static final List<String> SPEAKERS = List.of("Serena", "Vivian", "Sohee", "Ono_Anna",
             "Ryan", "Aiden", "Uncle_Fu", "Dylan", "Eric");
-    private static final Map<String, String> LANGUAGES = Map.of("de", "German", "en", "English", "fr", "French",
-            "es", "Spanish", "it", "Italian", "pt", "Portuguese", "ru", "Russian", "ja", "Japanese",
-            "ko", "Korean", "zh", "Chinese");
+    private static final Set<String> LANGUAGES = Set.of("de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh");
+
+    /** The call that runs the server; tests put a server of their own here. */
+    interface Call {
+        ProcessBuilder of(Path program, Path model, int port);
+    }
 
     private final Path home;
-    private final Path shared;
-    private final String model;
+    private final boolean small;
     private final String language;
     private final Downloads downloads;
-    private final HuggingFace huggingFace;
+    private final SpeechCpp runtime;
+    private final ModelFile model;
+    private final Call call;
     private final ModelServer server;
+    private volatile boolean installing;
     private volatile String problem;
-    private volatile Process setup;
 
     /**
-     * @param hermes   Hermes' folder; this voice lives in {@code qwen}, uv and its cache in {@code tts}
-     * @param model    the model on Hugging Face, e.g. {@code Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}
+     * @param hermes   Hermes' folder; this voice lives in {@code qwen}
+     * @param model    the model as Qwen names it, {@code Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice} or the one with 0.6B
      * @param language the language to speak, as Hermes names it ({@code de})
      * @param card     the graphics card the model is loaded onto
      */
     public QwenVoice(Path hermes, String model, String language, Downloads downloads, GraphicsCard card) {
-        this(hermes, model, language, downloads, card, new HuggingFace());
+        this(hermes, pin(model), language, downloads, card, new HuggingFace(), SpeechCpp.Release.here(),
+                (program, file, port) -> new ProcessBuilder(command(program, file, device(), port)));
     }
 
-    QwenVoice(Path hermes, String model, String language, Downloads downloads, GraphicsCard card,
-              HuggingFace huggingFace) {
-        if (!model.matches("[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")) {
-            throw new IllegalArgumentException("QWEN_MODEL must name a model on Hugging Face as owner/name: " + model);
-        }
+    QwenVoice(Path hermes, ModelFile.Pin pin, String language, Downloads downloads, GraphicsCard card,
+              HuggingFace huggingFace, SpeechCpp.Release release, Call call) {
         this.home = hermes.resolve("qwen");
-        this.shared = hermes.resolve("tts");
-        this.model = model;
-        this.language = LANGUAGES.getOrDefault(language, "German");
+        this.small = pin.model().contains("0.6B");
+        this.language = LANGUAGES.contains(language) ? language : "de";
         this.downloads = downloads;
-        this.huggingFace = huggingFace;
-        // The server speaks its first, slow sentence itself before it answers.
+        this.runtime = new SpeechCpp(home.resolve("speech.cpp"), downloads, release);
+        this.model = new ModelFile(home.resolve("modelle"), pin, downloads, huggingFace);
+        this.call = call;
+        // Another id than the Python server of earlier versions had: a program that still runs one speaks another
+        // language on its port. The memory is speech.cpp's own figure (2.4 and 1.3 GB) with some room. The server
+        // answers only once the model is loaded and warmed up, so there is no first request.
         this.server = new ModelServer(card, new GraphicsCard.Model(
-                GraphicsCard.Model.id(model.substring(model.indexOf('/') + 1)), "Qwen3-TTS",
-                model.contains("0.6B") ? 3_000 : 4_500, true), home.resolve("qwen.log"), Duration.ofMinutes(5),
-                this::command, port -> { });
+                "qwen3-tts-" + (small ? "0.6b" : "1.7b") + "-speech.cpp", "Qwen3-TTS", small ? 1_600 : 2_700, true),
+                log(), Duration.ofMinutes(5), this::start, port -> { });
+    }
+
+    private static ModelFile.Pin pin(String model) {
+        ModelFile.Pin pin = MODELS.get(model);
+        if (pin == null) {
+            throw new IllegalArgumentException("QWEN_MODEL must be one of "
+                    + String.join(", ", MODELS.keySet().stream().sorted().toList()) + ": " + model);
+        }
+        return pin;
+    }
+
+    /**
+     * The graphics card and nothing else under Windows: on the processor the voice would silently be too slow, and
+     * Piper takes over when the card cannot. Elsewhere the release computes on the processor only.
+     */
+    private static String device() {
+        return System.getProperty(DEVICE_PROPERTY,
+                System.getProperty("os.name", "").startsWith("Windows") ? "gpu" : "cpu");
+    }
+
+    /** speech.cpp as a server on the loopback address, for programs on this computer only. */
+    static List<String> command(Path program, Path model, String device, int port) {
+        return List.of(program.toString(), "serve", model.toString(), "--host", "127.0.0.1", "--port",
+                Integer.toString(port), "--device", device);
     }
 
     @Override
@@ -84,9 +112,9 @@ public final class QwenVoice implements Generator {
 
     @Override
     public Offer offer() {
-        boolean small = model.contains("0.6B");
-        return new Offer("Qwen3-TTS", "etwa 3 GB Laufzeit und " + (small ? "2,5" : "4,5") + " GB Modell",
-                small ? "etwa 3 GB" : "etwa 4,5 GB", "Apache 2.0");
+        return new Offer("Qwen3-TTS", String.format(Locale.GERMANY, "%.1f GB Modell und %d MB Laufzeit",
+                model.pin().size() / 1_000_000_000.0, Math.round(runtime.release().size() / 1_000_000.0)),
+                small ? "etwa 1,5 GB" : "etwa 2,5 GB", "Apache 2.0, Laufzeit MIT");
     }
 
     @Override
@@ -102,32 +130,22 @@ public final class QwenVoice implements Generator {
         return "Qwen-Modell";
     }
 
+    String checkLabel() {
+        return "Qwen-Prüfung";
+    }
+
     @Override
     public List<String> labels() {
-        return List.of(runtimeLabel(), modelLabel());
+        return List.of(runtimeLabel(), modelLabel(), checkLabel());
     }
 
-    private Path python() {
-        return home.resolve("venv").resolve("Scripts").resolve("python.exe");
-    }
-
-    private Path modelFolder() {
-        return home.resolve("models").resolve(model.substring(model.indexOf('/') + 1));
-    }
-
-    /** Written when every file of the model has arrived. */
-    private Path modelComplete() {
-        return modelFolder().resolve(".vollstaendig");
-    }
-
-    boolean runtimeInstalled() {
-        return Files.isRegularFile(python()) && Files.isDirectory(
-                home.resolve("venv").resolve("Lib").resolve("site-packages").resolve("faster_qwen3_tts"));
+    private Path log() {
+        return home.resolve("qwen.log");
     }
 
     @Override
     public boolean installed() {
-        return runtimeInstalled() && Files.isRegularFile(modelComplete());
+        return runtime.installed() && model.checked() != null;
     }
 
     @Override
@@ -142,128 +160,71 @@ public final class QwenVoice implements Generator {
 
     @Override
     public void install() {
-        downloads.begin(runtimeLabel());
-        downloads.begin(modelLabel());
+        synchronized (this) {
+            if (installing) return;
+            installing = true;
+        }
+        for (String label : labels()) downloads.begin(label);
         Thread worker = new Thread(() -> {
             String step = runtimeLabel();
             try {
-                if (!runtimeInstalled()) setUpRuntime();
-                downloads.finished(runtimeLabel(), folderSize(home.resolve("venv")));
-                step = modelLabel();
-                if (!Files.isRegularFile(modelComplete())) {
-                    List<HuggingFace.Entry> entries = huggingFace.files(model);
-                    if (entries.isEmpty()) throw new IOException("Hugging Face nennt keine Dateien für " + model);
-                    long missing = 0;
-                    for (HuggingFace.Entry entry : entries) {
-                        if (!Files.isRegularFile(modelFolder().resolve(entry.path()))) missing += Math.max(0, entry.size());
-                    }
-                    if (!downloads.fetchNow(modelLabel(), huggingFace.downloads(model, entries, modelFolder()),
-                            missing)) {
-                        return;
-                    }
-                    Files.createDirectories(modelFolder());
-                    Files.writeString(modelComplete(), model);
+                Files.createDirectories(home);
+                long missing = runtime.missingBytes() + model.missingBytes();
+                long free = Files.getFileStore(home).getUsableSpace();
+                if (missing > 0 && free < missing + (200L << 20)) {
+                    throw new IOException(String.format(Locale.GERMANY,
+                            "In %s sind nur %.1f GB frei, gebraucht werden %.1f GB.", home, free / 1e9, missing / 1e9));
                 }
-                downloads.finished(modelLabel(), folderSize(modelFolder()));
+                runtime.fetch(runtimeLabel());
+                step = modelLabel();
+                try {
+                    model.fetch(modelLabel(), checkLabel());
+                } catch (Exception failed) {
+                    // The model's own step is over once the file is there; what fails after it is the check.
+                    Downloads.State state = downloads.state(modelLabel());
+                    if (state != null && state.finished() && state.error() == null) step = checkLabel();
+                    throw failed;
+                }
                 warmUp();
             } catch (InterruptedException interrupted) {
-                downloads.fail(step, "abgebrochen");
+                failFrom(step, "abgebrochen");
             } catch (Exception failed) {
-                downloads.fail(step, downloads.cancelled(step) ? "abgebrochen"
+                failFrom(step, downloads.cancelled(step) ? "abgebrochen"
                         : failed.getMessage() == null ? failed.toString() : failed.getMessage());
-                if (step.equals(runtimeLabel())) downloads.fail(modelLabel(), "die Laufzeit fehlt noch");
+            } finally {
+                installing = false;
             }
         }, "hermes-qwen-install");
         worker.setDaemon(true);
         worker.start();
     }
 
+    /** The step that failed says why; the ones after it say what they wait for. */
+    private void failFrom(String step, String reason) {
+        List<String> labels = labels();
+        int failed = labels.indexOf(step);
+        downloads.fail(step, reason);
+        for (int i = failed + 1; i < labels.size(); i++) {
+            downloads.fail(labels.get(i), "abgebrochen".equals(reason) ? reason
+                    : failed == 0 ? "die Laufzeit fehlt noch" : "das Modell fehlt noch");
+        }
+    }
+
     @Override
     public void cancel() {
         for (String label : labels()) downloads.cancel(label);
-        Process running = setup;
-        if (running != null) {
-            running.descendants().forEach(ProcessHandle::destroyForcibly);
-            running.destroyForcibly();
-        }
-    }
-
-    /** uv, its own Python 3.12 and the package with PyTorch for CUDA 12.8 (needed for RTX 50 cards). */
-    private void setUpRuntime() throws Exception {
-        Path uvFolder = shared.resolve("uv");
-        Path uv = uvFolder.resolve("uv.exe");
-        if (!Files.isRegularFile(uv)) {
-            Path archive = uvFolder.resolve("uv.zip");
-            if (!downloads.fetchNow(runtimeLabel(), List.of(new Downloads.File(URI.create(UV_ARCHIVE), archive)))) {
-                throw new IOException("uv ließ sich nicht laden");
-            }
-            if (!UV_SHA256.equals(GpuWhisper.sha256(archive))) {
-                Files.deleteIfExists(archive);
-                throw new IOException("uv: Prüfsumme stimmt nicht, Datei verworfen");
-            }
-            GpuWhisper.unpack(archive, uvFolder);
-            Files.deleteIfExists(archive);
-        }
-        Files.createDirectories(home);
-        if (!Files.isRegularFile(python())) {
-            run(List.of(uv.toString(), "venv", "--clear", "--python", "3.12", home.resolve("venv").toString()));
-        }
-        run(List.of(uv.toString(), "pip", "install", "--python", python().toString(), "--torch-backend", "cu128",
-                PACKAGE));
-        if (!runtimeInstalled()) throw new IOException("die Umgebung ist nach der Einrichtung unvollständig");
-    }
-
-    /** Runs one step of the setup and shows how much has arrived on disk meanwhile. */
-    private void run(List<String> command) throws IOException, InterruptedException {
-        Path log = home.resolve("einrichtung.log");
-        ProcessBuilder builder = new ProcessBuilder(command).directory(home.toFile()).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
-        // Hermes' own Python, never one that happens to be installed; everything stays inside Hermes' folder.
-        builder.environment().put("UV_PYTHON_INSTALL_DIR", shared.resolve("python").toString());
-        builder.environment().put("UV_CACHE_DIR", shared.resolve("uv-cache").toString());
-        builder.environment().put("UV_PYTHON_PREFERENCE", "only-managed");
-        Process process = builder.start();
-        setup = process;
-        try {
-            while (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                if (downloads.cancelled(runtimeLabel())) {
-                    process.descendants().forEach(ProcessHandle::destroyForcibly);
-                    process.destroyForcibly();
-                    throw new InterruptedException();
-                }
-                downloads.progress(runtimeLabel(), folderSize(home.resolve("venv")), -1);
-            }
-        } finally {
-            setup = null;
-        }
-        if (process.exitValue() != 0) {
-            throw new IOException("Einrichtung gescheitert (Code " + process.exitValue() + "): " + ModelServer.lastLines(log));
-        }
-    }
-
-    static long folderSize(Path folder) {
-        if (!Files.isDirectory(folder)) return 0;
-        try (Stream<Path> files = Files.walk(folder)) {
-            return files.filter(Files::isRegularFile).mapToLong(file -> {
-                try {
-                    return Files.size(file);
-                } catch (IOException gone) {
-                    return 0;
-                }
-            }).sum();
-        } catch (IOException | RuntimeException unreadable) {
-            return 0;
-        }
     }
 
     @Override
     public synchronized byte[] synthesize(String speaker, String sentence) throws IOException, InterruptedException {
-        String who = Generator.speaker(this, speaker);
-        String body = "{\"text\":" + NeuralVoice.json(sentence) + ",\"speaker\":" + NeuralVoice.json(who)
-                + ",\"language\":" + NeuralVoice.json(language) + "}";
+        JsonObject request = new JsonObject();
+        request.addProperty("input", sentence);
+        request.addProperty("voice", Generator.speaker(this, speaker).toLowerCase(Locale.ROOT));
+        request.addProperty("language", language);
+        request.addProperty("response_format", "wav");
         try {
-            byte[] wav = server.post(server.port(), "/speak", "application/json; charset=utf-8",
-                    body.getBytes(StandardCharsets.UTF_8), Duration.ofSeconds(120));
+            byte[] wav = server.post(server.port(), "/v1/audio/speech", "application/json; charset=utf-8",
+                    request.toString().getBytes(StandardCharsets.UTF_8), Duration.ofSeconds(120));
             problem = null;
             return wav;
         } catch (IOException failed) {
@@ -272,19 +233,12 @@ public final class QwenVoice implements Generator {
         }
     }
 
-    private ProcessBuilder command(int port) throws IOException {
-        if (!installed()) throw new IOException("Qwen3-TTS ist nicht auf dem Rechner.");
-        Path script = home.resolve(SCRIPT);
-        try (InputStream source = QwenVoice.class.getResourceAsStream(SCRIPT)) {
-            if (source == null) throw new IOException(SCRIPT + " fehlt im Programm.");
-            Files.copy(source, script, StandardCopyOption.REPLACE_EXISTING);
-        }
-        ProcessBuilder builder = new ProcessBuilder(python().toString(), "-u", script.toString(),
-                String.valueOf(port), modelFolder().toString())
-                .directory(home.toFile()).redirectErrorStream(true).redirectOutput(home.resolve("qwen.log").toFile());
-        // The model is read from its folder; whatever the libraries cache stays inside Hermes' folder.
-        builder.environment().put("HF_HOME", home.resolve("huggingface").toString());
-        builder.environment().put("PYTHONUTF8", "1");
+    private ProcessBuilder start(int port) throws IOException {
+        Path file = model.checked();
+        if (!runtime.installed() || file == null) throw new IOException("Qwen3-TTS ist nicht auf dem Rechner.");
+        ProcessBuilder builder = call.of(runtime.program(), file, port).directory(home.toFile())
+                .redirectErrorStream(true).redirectOutput(log().toFile());
+        builder.environment().put("SPEECH_NO_UPDATE_CHECK", "1");
         return builder;
     }
 
@@ -299,7 +253,7 @@ public final class QwenVoice implements Generator {
             return text.toString();
         }
         String failed = server.problem() != null ? server.problem() : problem;
-        return model + " auf der Grafikkarte"
+        return "Qwen3-TTS " + (small ? "0.6B" : "1.7B") + " auf der Grafikkarte"
                 + (ready() ? ", bereit" : server.loading() ? ", wird gerade geladen" : ", wird beim ersten Satz geladen")
                 + (failed == null ? "" : "; letzter Fehler: " + failed);
     }

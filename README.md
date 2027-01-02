@@ -208,7 +208,7 @@ voice speaks: the one named after it (`qwen:Serena,de_DE-kerstin-low`), otherwis
 | Generator | Speakers | Runs on | Fetched | Graphics memory (estimate) |
 |---|---|---|---|---|
 | `orpheus`: Orpheus 3B, German version (Canopy Labs, Apache 2.0) | Thomas, Max, Jana | Ollama on this computer writes the sound codes; Hermes turns them into sound with the SNAC decoder (MIT) on ONNX Runtime, no Python | model through Ollama (about 2.4 GB as Q4, 4 GB as Q8), decoder from Hugging Face (about 50 MB) | 3.5 GB (Q4), 5 GB (Q8) |
-| `qwen`: Qwen3-TTS CustomVoice (Alibaba Qwen, Apache 2.0) | Serena, Vivian, Sohee, Ono_Anna, Ryan, Aiden, Uncle_Fu, Dylan, Eric | a Python server Hermes starts, with [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT) on PyTorch for CUDA 12.8 | environment into `~/.hermes/qwen` (about 3 GB; uv, its cache and Python are shared with Chatterbox's `~/.hermes/tts`), model file by file from Hugging Face (about 4.5 GB, 2.5 GB for 0.6B) | 4.5 GB (1.7B), 3 GB (0.6B) |
+| `qwen`: Qwen3-TTS CustomVoice (Alibaba Qwen, Apache 2.0) | Serena, Vivian, Sohee, Ono_Anna, Ryan, Aiden, Uncle_Fu, Dylan, Eric | the server of [speech.cpp](https://github.com/nyosegawa/speech.cpp) 0.21.0 (MIT, Vulkan), no Python | program from GitHub (22 MB) and 8-bit model from Hugging Face (2.3 GB, 1.2 GB for 0.6B) into `~/.hermes/qwen`, each in one fixed version and checked against its SHA-256 | 2.5 GB (1.7B), 1.5 GB (0.6B) |
 
 Orpheus needs a running [Ollama](https://ollama.com); Hermes does not install it. Ollama unloads the model by itself
 when it has not been used for 15 minutes. Qwen stays loaded as long as a program that speaks with it runs, unless
@@ -217,8 +217,10 @@ also speak German; the German Orpheus speakers are German.
 
 **State: untested on a real machine.** The parts that need no model are covered by tests (who speaks when, the
 token layout of Orpheus, the calls to Ollama and Hugging Face, the door). That Ollama hands out Orpheus' sound
-tokens as text, that the SNAC decoder file loads in ONNX Runtime 1.17, that the Python packages resolve on Windows
-and what the two cost in graphics memory and time to the first sound beside Whisper is still to be measured.
+tokens as text, that the SNAC decoder file loads in ONNX Runtime 1.17, how Qwen sounds in German on speech.cpp
+and what the two cost in graphics memory and time to the first sound beside Whisper is still to be measured. Until
+then the former way of Qwen, a Python server with PyTorch, is still in the library; the JVM argument
+`-Dhermes.qwen.engine=python` takes it, and nothing offers it.
 
 ## A voice that listens while it speaks: Haru (trial)
 

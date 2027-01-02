@@ -152,8 +152,8 @@ class LocalServicesTest {
     }
 
     @Test
-    void qwenIsOnlyThereOnceRuntimeAndWholeModelAre() throws Exception {
-        QwenVoice qwen = new QwenVoice(folder, "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "de", new Downloads(),
+    void qwenWithPythonIsOnlyThereOnceRuntimeAndWholeModelAre() throws Exception {
+        QwenPythonVoice qwen = new QwenPythonVoice(folder, "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "de", new Downloads(),
                 TestCard.of(folder, "Test"));
 
         assertFalse(qwen.installed());
@@ -163,7 +163,7 @@ class LocalServicesTest {
         assertEquals("Ono_Anna", Generator.speaker(qwen, "ono_anna"));
         assertThrows(IllegalArgumentException.class, () -> Generator.speaker(qwen, "Thomas"));
         assertThrows(IllegalArgumentException.class,
-                () -> new QwenVoice(folder, "../../etwas", "de", new Downloads(), TestCard.of(folder, "Test")));
+                () -> new QwenPythonVoice(folder, "../../etwas", "de", new Downloads(), TestCard.of(folder, "Test")));
         assertEquals("nicht auf dem Rechner", qwen.describe());
         qwen.close();
     }
