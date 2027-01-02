@@ -32,6 +32,7 @@ class GraphicsCardTest {
     /** Whatever a test that failed halfway has left running. */
     @AfterEach
     void endAllModels() throws Exception {
+        TestCard.quiet();
         for (Path taken : TestCard.list(folder.resolve("memory"))) {
             ProcessHandle.of(Long.parseLong(taken.getFileName().toString())).ifPresent(ProcessHandle::destroyForcibly);
         }
@@ -221,6 +222,44 @@ class GraphicsCardTest {
     }
 
     @Test
+    void aModelIsNotTakenAwayInTheMiddleOfALongRequest() throws Exception {
+        cardOf(10_240);
+        Duration inUse = Duration.ofMillis(500);
+        ExecutorService speaker = Executors.newSingleThreadExecutor();
+        try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader", inUse))) {
+            long process = TestCard.ask(whisper);
+            Files.writeString(folder.resolve("whisper.slow." + process), "5000");
+            Future<Long> request = speaker.submit(() -> TestCard.ask(whisper));
+            Thread.sleep(1_500); // longer than a model counts as in use after a request
+
+            assertThrows(GraphicsCard.Refused.class, () -> haru(TestCard.of(folder, "Haru-Probe", inUse)));
+
+            assertFalse(request.isDone(), "the request was still running");
+            assertEquals(process, request.get());
+            until("it makes room again", () -> TestCard.of(folder, "Haru-Probe", inUse).shortage(HARU) == null);
+        } finally {
+            speaker.shutdownNow();
+        }
+    }
+
+    @Test
+    void whatALoadingModelHasTakenAlreadyIsNotCountedTwice() throws Exception {
+        cardOf(10_240);
+        GraphicsCard card = TestCard.of(folder, "AI Trader");
+        try (ModelServer whisper = TestCard.server(folder, card, "whisper", 4_096, 3_000)) {
+            whisper.ahead();
+            until("it has its memory and is still loading", () -> !TestCard.list(folder.resolve("memory")).isEmpty());
+
+            try (GraphicsCard.Use qwen = card.use(new GraphicsCard.Model("qwen", "Qwen", 6_144, false),
+                    port -> TestCard.process(folder, "qwen", 6_144, 0, port).start())) {
+                assertTrue(qwen.alive());
+                until("both are there", whisper::ready);
+                assertEquals(1, TestModel.starts(folder, "whisper").size(), "there was room for both");
+            }
+        }
+    }
+
+    @Test
     void aModelStaysWhileSomebodyIsListenedToAlsoWhenNobodySpeaks() throws Exception {
         cardOf(10_240);
         try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
@@ -346,7 +385,7 @@ class GraphicsCardTest {
     void aServerThatHangsIsReplaced() throws Exception {
         try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
             long process = TestCard.ask(whisper);
-            Files.writeString(folder.resolve("whisper.hangs." + process), "");
+            Files.writeString(folder.resolve("whisper.slow." + process), "600000");
 
             IOException late = assertThrows(IOException.class, () -> whisper.post(whisper.port(), "/ask",
                     "text/plain", new byte[0], Duration.ofSeconds(1)));

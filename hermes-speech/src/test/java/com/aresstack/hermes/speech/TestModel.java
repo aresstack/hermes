@@ -36,7 +36,7 @@ public final class TestModel {
         server.createContext("/", exchange -> {
             if (exchange.getRequestURI().getPath().equals("/ask")) {
                 synchronized (turn) {
-                    pause(folder.resolve(arguments[1] + ".hangs." + pid));
+                    pause(folder.resolve(arguments[1] + ".slow." + pid));
                 }
             }
             byte[] answer = Long.toString(pid).getBytes(StandardCharsets.UTF_8);
@@ -48,9 +48,10 @@ public final class TestModel {
         server.start();
     }
 
-    private static void pause(Path hanging) {
+    /** How long a request takes, in milliseconds: what the file says. */
+    private static void pause(Path slow) throws java.io.IOException {
         try {
-            Thread.sleep(Files.exists(hanging) ? 600_000 : 20);
+            Thread.sleep(Files.exists(slow) ? Long.parseLong(Files.readString(slow)) : 20);
         } catch (InterruptedException ended) {
             Thread.currentThread().interrupt();
         }
