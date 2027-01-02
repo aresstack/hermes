@@ -20,7 +20,7 @@ public final class Speech implements AutoCloseable {
      * @param home           models, voices and the programs that compute them
      * @param voice          Piper voice id, e.g. {@code de_DE-thorsten-high}; speaks when no other voice is named
      * @param voiceEngine    {@code piper}: answers at once, for a live conversation; {@code chatterbox}:
-     *                       lifelike, but it starts speaking seconds later
+     *                       experimental, lifelike, but it starts speaking seconds later
      * @param voiceReference a recording whose voice the lifelike voice takes over, or null for its own voice
      * @param whisperEngine  {@code gpu}: whisper.cpp on the NVIDIA graphics card; {@code java}: on the processor
      * @param whisperModel   Whisper model id for that engine, e.g. {@code large-v3}

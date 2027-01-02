@@ -1,5 +1,6 @@
 # Installs the lifelike voice (Chatterbox Multilingual by Resemble AI, MIT) for Hermes into ~/.hermes/tts:
 # its own uv, its own Python 3.12, PyTorch with CUDA 12.8 (needed for RTX 50 cards) and the chatterbox-tts package.
+# EXPERIMENTAL: no program offers this voice, and it may be removed from Hermes again.
 # Nothing outside that folder is touched. Hermes starts the voice itself once this folder is complete.
 #
 #   tools\install-chatterbox.ps1            install or repair

@@ -12,8 +12,8 @@ import java.util.Map;
  *
  * @param home         models, voices and nothing else; default {@code ~/.hermes}
  * @param voice        Piper voice id, e.g. {@code de_DE-thorsten-high}; speaks when the lifelike voice cannot
- * @param voiceEngine  {@code piper}: answers at once, for a live conversation; {@code chatterbox}: lifelike, but
- *                     it starts speaking seconds later
+ * @param voiceEngine  {@code piper}: answers at once, for a live conversation; {@code chatterbox}:
+ *                     experimental, lifelike, but it starts speaking seconds later
  * @param voiceReference a recording whose voice the lifelike voice takes over, or null for its own voice
  * @param whisperEngine {@code gpu}: whisper.cpp on the NVIDIA graphics card; {@code java}: on the processor only
  * @param whisperModel Whisper model id for that engine, e.g. {@code large-v3}
