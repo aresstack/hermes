@@ -23,7 +23,7 @@ Speech runs on the machine itself: nothing you say and nothing Hermes says is se
 | `hermes-speech` | The library: ear and voice (Piper voices, the speech generators, Whisper, the open conversation). No HTTP, no MCP, no webserver. |
 | `hermes-server` | The MCP service for an outside assistant, started by the AresStack webserver. It is one application of the library and adds the desktop tools and the door for other programs. |
 
-`hermes-haru` is a small program beside them for trying one voice of the library, see
+`hermes-haru-test` is a small test program beside them for trying one voice of the library, see
 [A voice that listens while it speaks](#a-voice-that-listens-while-it-speaks-haru-trial).
 
 ## Speech inside your own program
@@ -246,7 +246,7 @@ download that was interrupted goes on where it ended. Runtime and model lie in `
 the user chose (`HaruVoice.place`, remembered in `~/.hermes/haru-ort.txt`), so seven gigabytes need not be on the
 system drive. A model file that speech.cpp itself fetched earlier is checked and used instead of fetched again.
 
-`hermes-haru` is the program to try it with. A double click on
+`hermes-haru-test` is the test program to try it with, a Gradle subproject of its own. A double click on
 
 ```
 tools\haru.cmd
@@ -263,10 +263,10 @@ in the output, the most graphics memory in use, the time to Haru's first sound, 
 every sentence of it that holds a number, a price, a company name or a judgement about securities. The first run
 wants headphones.
 
-For a machine nobody sits at, the program `hermes-haru` (`gradlew :hermes-haru:installDist`, then
-`hermes-haru\build\install\hermes-haru\bin\hermes-haru`) takes a word: `laden [folder]` fetches and checks,
-`messen recording.wav [rueckfragen]` holds a conversation with a recording in the microphone's place and plays
-nothing, `ton` gives the running output silence, `fenster` builds the window without showing it.
+For a machine nobody sits at, the program (`gradlew :hermes-haru-test:installDist`, then
+`hermes-haru-test\build\install\hermes-haru-test\bin\hermes-haru-test`) takes a word: `laden [folder]` fetches
+and checks, `messen recording.wav [rueckfragen]` holds a conversation with a recording in the microphone's place
+and plays nothing, `ton` gives the running output silence, `fenster` builds the window without showing it.
 
 **State (02.01.2027).** Measured on an RTX 5080, with recordings in the microphone's place and while two Whisper
 servers held 7.6 GB of the card's 16 GB: the model was loaded after 10 to 13 s (66 s the first time), a frame
