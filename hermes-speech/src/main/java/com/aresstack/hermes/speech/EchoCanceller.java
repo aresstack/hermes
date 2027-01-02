@@ -8,7 +8,7 @@ import java.util.Arrays;
  * reference is exactly what this library plays ({@link PlayedSound}), whichever voice computed it.
  *
  * <p>An adaptive filter learns how the loudspeakers reach the microphone (device delay, room reflections, up to
- * 320 ms late) and subtracts that echo. Two filters in the usual two-path arrangement: a background filter
+ * 640 ms late) and subtracts that echo. Two filters in the usual two-path arrangement: a background filter
  * adapts all the time, and only when it demonstrably cancels better than the foreground filter is it copied
  * over. When the user speaks while the voice sounds (double talk), the background cannot beat the foreground,
  * so nothing of that moment is learned, and the user's voice passes through because the subtraction is linear.</p>
@@ -29,8 +29,12 @@ import java.util.Arrays;
  * <p>One thread at a time; the ear calls it from its recording loop.</p>
  */
 public final class EchoCanceller {
-    /** The echo paths the filter can model, in blocks of 20 ms: 320 ms of device delay and room. */
-    private static final int PARTITIONS = 16;
+    /**
+     * The echo paths the filter can model, in blocks of 20 ms: 640 ms of device delay and room. Windows'
+     * {@code PlaySound} starts every sentence with its own delay of up to a few hundred milliseconds (measured
+     * on the user's machine: with 320 ms the damping stayed under 2 dB), so the span leaves room for it.
+     */
+    private static final int PARTITIONS = 32;
     private static final int FFT = 1024;
     /** How far the learning step goes per block; the usual compromise between speed and stability. */
     private static final float STEP = 0.5f;
@@ -196,16 +200,19 @@ public final class EchoCanceller {
                 hIm[bin] = hIm[bin] * 0.9995f + mu * (xRe[bin] * workIm[bin] - xIm[bin] * workRe[bin]);
             }
         }
-        // One partition per block is held to its 20 ms of taps, in turns; cheap and keeps the filter honest.
-        int turn = constraintTurn++ % PARTITIONS;
-        System.arraycopy(bgRe[turn], 0, workRe, 0, FFT);
-        System.arraycopy(bgIm[turn], 0, workIm, 0, FFT);
-        Fft.inverse(workRe, workIm);
-        Arrays.fill(workRe, block, FFT, 0f);
-        Arrays.fill(workIm, 0f);
-        Fft.forward(workRe, workIm);
-        System.arraycopy(workRe, 0, bgRe[turn], 0, FFT);
-        System.arraycopy(workIm, 0, bgIm[turn], 0, FFT);
+        // Two partitions per block are held to their 20 ms of taps, in turns: the whole filter is kept honest
+        // every 320 ms, as before the span was doubled, and the two extra transforms cost well under a millisecond.
+        for (int round = 0; round < 2; round++) {
+            int turn = constraintTurn++ % PARTITIONS;
+            System.arraycopy(bgRe[turn], 0, workRe, 0, FFT);
+            System.arraycopy(bgIm[turn], 0, workIm, 0, FFT);
+            Fft.inverse(workRe, workIm);
+            Arrays.fill(workRe, block, FFT, 0f);
+            Arrays.fill(workIm, 0f);
+            Fft.forward(workRe, workIm);
+            System.arraycopy(workRe, 0, bgRe[turn], 0, FFT);
+            System.arraycopy(workIm, 0, bgIm[turn], 0, FFT);
+        }
 
         // Believed only when it halves the microphone's power — chance likeness between two voices fits a
         // fifth, a real echo far more — and keeps that up for three blocks in a row.

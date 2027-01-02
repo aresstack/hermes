@@ -107,6 +107,24 @@ class EchoCancellerTest {
     }
 
     @Test
+    void anEchoAsLateAsWindowsStartsASentenceIsStillCovered() {
+        // PlaySound begins every sentence with its own delay; measured on the user's machine it can sum to
+        // several hundred milliseconds before the room is even counted.
+        int samples = 12 * RATE;
+        float[] voice = speechLike(9, samples, 0.5);
+        float[] echoInRoom = throughRoom(voice, 7200); // 450 ms behind the reference
+        float[] mic = echoInRoom.clone();
+
+        PlayedSound played = new PlayedSound();
+        played.begins(RATE, START).add(voice);
+        EchoCanceller echo = new EchoCanceller(RATE, played);
+        float[] out = cleaned(echo, mic);
+
+        double damping = db(energy(mic, 8, 11), energy(out, 8, 11));
+        assertTrue(damping >= 10, "Dämpfung nur " + damping + " dB");
+    }
+
+    @Test
     void aLateEchoIsStillCovered() {
         int samples = 12 * RATE;
         float[] voice = speechLike(5, samples, 0.5);
