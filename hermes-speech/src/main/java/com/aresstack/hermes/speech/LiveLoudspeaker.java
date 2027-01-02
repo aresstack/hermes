@@ -244,7 +244,7 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
                 int index = chosen.isEmpty() ? -1 : Loudspeaker.indexOf(names, chosen);
                 if (!chosen.isEmpty() && index < 0) {
                     throw new IOException("Das Ausgabegerät „" + chosen + "“ gibt es gerade nicht. Vorhanden: "
-                            + String.join("; ", names));
+                            + String.join("; ", devices()));
                 }
                 name = index < 0 ? "Standardgerät von Windows" : chosen;
                 Memory format = new Memory(18);
