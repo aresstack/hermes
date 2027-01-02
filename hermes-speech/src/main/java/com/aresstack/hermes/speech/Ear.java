@@ -209,7 +209,7 @@ public final class Ear {
     public synchronized Heard listenOpen(int maxSeconds, int waitSeconds, int pauseMillis,
                                          java.util.function.Consumer<String> soFar,
                                          java.util.function.Consumer<String> interrupting) throws Exception {
-        boolean onGraphicsCard = gpu != null && gpu.ready();
+        boolean onGraphicsCard = gpu != null && gpu.awake();
         Path model = onGraphicsCard ? null : model();
         Mixer.Info device = device(microphone);
         OpenGate gate = new OpenGate(pauseMillis, waitSeconds * 1000, maxSeconds * 1000);
@@ -229,6 +229,7 @@ public final class Ear {
             return onProcessor(processor, audio);
         };
         hearing = gate::end;
+        if (gpu != null) gpu.listening(true);
         double seconds;
         try (OpenListening listening = new OpenListening(gate, take, own, onGraphicsCard ? gpu::transcribe : null,
                 whole, soFar, interrupting, LIVE_REST_MILLIS, () -> muted)) {
@@ -242,6 +243,7 @@ public final class Ear {
                     gate.silentMillis(), listening.recognitionMillis());
         } finally {
             hearing = null;
+            if (gpu != null) gpu.listening(false);
         }
     }
 
@@ -278,7 +280,7 @@ public final class Ear {
     public synchronized Heard listen(int maxSeconds, int waitSeconds, int pauseMillis, boolean cue,
                                      java.util.function.Consumer<String> soFar) throws Exception {
         // Fail before opening the microphone when nothing could be recognised anyway.
-        boolean onGraphicsCard = gpu != null && gpu.ready();
+        boolean onGraphicsCard = gpu != null && gpu.awake();
         Path model = onGraphicsCard ? null : model();
         Mixer.Info device = device(microphone);
         if (cue) Loudspeaker.cue();
@@ -287,6 +289,7 @@ public final class Ear {
         Take take = new Take();
         boolean[] wasMuted = {muted};
         hearing = gate::end;
+        if (gpu != null) gpu.listening(true);
         LiveText live = soFar != null && onGraphicsCard
                 ? new LiveText(take::soFar, gate::started, gpu::transcribe, soFar, LIVE_REST_MILLIS) : null;
         try {
@@ -297,6 +300,7 @@ public final class Ear {
             });
         } finally {
             hearing = null;
+            if (gpu != null) gpu.listening(false);
             // Before the whole recording is recognised: the graphics card is free and no preview follows the text.
             if (live != null) live.close();
         }

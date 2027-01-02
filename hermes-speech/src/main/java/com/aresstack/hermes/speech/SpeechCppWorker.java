@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit;
  * speech.cpp's worker: one process that holds one model on the graphics card and speaks JSON Lines on its standard
  * input and output (speech.cpp, {@code docs/worker.md}, protocol 4). Which model it holds and what is asked of it
  * is the caller's: this class starts it, waits until the model is loaded, passes messages both ways and ends it.
- * Ending the process is what frees the graphics memory.
+ * Ending the process is what frees the graphics memory. A worker serves nobody but the program that started it;
+ * the {@link GraphicsCard} makes room for it and tells the other programs that it is there.
  */
 final class SpeechCppWorker implements AutoCloseable {
     /** The protocol this class speaks; a worker that announces another one is refused. */
@@ -78,8 +79,10 @@ final class SpeechCppWorker implements AutoCloseable {
     private volatile boolean closed;
 
     /**
-     * Starts the worker and waits until the model is loaded.
+     * Starts the worker and waits until the model is loaded, also onto a card that has too little room for it.
      *
+     * @param card     the graphics card, where models that nobody is using make room
+     * @param onCard   the model as the card knows it
      * @param program  speech.cpp's executable
      * @param model    the model file
      * @param device   {@code gpu}, {@code cpu} or a device speech.cpp names; never {@code auto}, which would move
@@ -88,8 +91,9 @@ final class SpeechCppWorker implements AutoCloseable {
      * @param log      where the worker's own messages go
      * @param patience how long loading the model may take, in seconds
      */
-    static SpeechCppWorker start(Path program, Path model, String device, List<String> options, Path log,
-                                 int patience) throws IOException, InterruptedException {
+    static SpeechCppWorker start(GraphicsCard card, GraphicsCard.Model onCard, Path program, Path model,
+                                 String device, List<String> options, Path log, int patience)
+            throws IOException, InterruptedException {
         List<String> command = new ArrayList<>(List.of(program.toString(), "worker", model.toString(),
                 "--device", device));
         command.addAll(options);
@@ -103,12 +107,15 @@ final class SpeechCppWorker implements AutoCloseable {
             builder.environment().merge("LD_LIBRARY_PATH", home.toString(),
                     (old, own) -> own + java.io.File.pathSeparator + old);
         }
-        Process process;
-        try {
-            process = builder.start();
-        } catch (IOException notStarted) {
-            throw new IOException("speech.cpp ließ sich nicht starten: " + notStarted.getMessage());
-        }
+        Process[] started = new Process[1];
+        GraphicsCard.Use use = card.insist(onCard, port -> {
+            try {
+                return started[0] = builder.start();
+            } catch (IOException notStarted) {
+                throw new IOException("speech.cpp ließ sich nicht starten: " + notStarted.getMessage());
+            }
+        });
+        Process process = started[0];
         Link link = new Link() {
             @Override
             public OutputStream to() {
@@ -152,11 +159,15 @@ final class SpeechCppWorker implements AutoCloseable {
                 } catch (InterruptedException interrupted) {
                     process.destroyForcibly();
                     Thread.currentThread().interrupt();
+                } finally {
+                    use.close();
                 }
             }
         };
         try {
-            return new SpeechCppWorker(link, patience);
+            SpeechCppWorker worker = new SpeechCppWorker(link, patience);
+            use.loaded();
+            return worker;
         } catch (IOException | InterruptedException | RuntimeException failed) {
             link.close();
             throw failed;

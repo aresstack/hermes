@@ -31,7 +31,8 @@ Speech runs on the machine itself: nothing you say and nothing Hermes says is se
 A Java program that wants to hear and speak takes `hermes-speech` and needs no service beside it:
 
 ```java
-try (Speech speech = Speech.open()) {          // ~/.hermes, Hermes's usual settings; fetches and starts nothing
+// ~/.hermes and Hermes's usual settings; fetches and starts nothing
+try (Speech speech = Speech.open(Speech.Settings.usual(), "My program")) {
     speech.warmUp();                           // optional: load ahead what is already on the machine
     speech.voices().speak("de_DE-kerstin-low", "Guten Morgen.");
     Ear.Heard heard = speech.ear().listen(40, 12, 1500, true);
@@ -41,7 +42,31 @@ try (Speech speech = Speech.open()) {          // ~/.hermes, Hermes's usual sett
 The voices are prepared with the first `voices()`, the recognition with the first `ear()`; what is missing on the
 machine is fetched then, in the background. `close()` ends the programs that compute voices and recognition.
 Every program that uses the library shares `~/.hermes`, so models and voices one of them fetched are there for
-the others; each keeps its own recogniser on the graphics card while it runs (about 3 GB).
+the others.
+
+### One graphics card for all programs
+
+Every program that uses the library also shares the graphics card: a model is loaded onto it **once**, however many
+programs use it, whichever of them came first and however often one of them opens the library. No service has to run
+for that.
+
+- The first program that needs a model starts its process. The next ones find it, in a small folder that is the same
+  for all of them (`~/.hermes/graphics-card`, whatever `HERMES_HOME` says), and send their requests to the same
+  loopback port. The model computes them one after the other.
+- The process belongs to none of them. It goes on when the program that started it ends, and it ends with the last
+  one that uses it, also when that one crashed: under Windows it runs in a job object that only the programs using
+  it hold.
+- Before a model is loaded, its need is compared with what `nvidia-smi` says is free. A model that nobody is using
+  (nobody is being listened to, and its last request was more than ten seconds ago) makes room for one that is
+  needed, and comes back by itself when that one has gone. When there is still no room, loading is refused instead
+  of overfilling the card, which would make everything on it slow: the recognition on the processor and the Piper
+  voices take over, and `status` says what fills the card.
+
+Recognition, Qwen3-TTS and Chatterbox work this way (`GraphicsCard`, `ModelServer`). Haru holds one conversation at
+a time and serves only the program that began it, so a second program is told who has it; it gets its room the same
+way, and when there is too little even then, the user is told before and decides. Orpheus lies in Ollama, which loads
+it once for all programs by itself; the Piper voices and the recognition that stands by use the processor. A new
+model that comes with an HTTP server of its own needs only the call that starts it.
 
 The program must run on Java 21 with `--enable-preview --add-modules=jdk.incubator.vector
 --enable-native-access=ALL-UNNAMED`, as the service does. `gradlew publishToMavenLocal` publishes
@@ -88,8 +113,9 @@ the public address.
   live conversation. No program offers it.
 - **Recognition:** Whisper `large-v3` on the NVIDIA graphics card, through the CUDA build of
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Hermes starts whisper.cpp's server on a loopback port and
-  keeps the model in graphics memory (about 3 GB). Measured on an RTX 5080 (24.12.2026): 0.56 s for a recording of
-  6.8 s; the very first recognition after a start took 54 s, which Hermes spends on silence at startup.
+  keeps the model in graphics memory (3.8 GB), once for all programs that listen. Measured on an RTX 5080
+  (24.12.2026): 0.56 s for a recording of 6.8 s; the very first recognition after a start took 54 s, which Hermes
+  spends on silence at startup.
 
   The program is the official Windows build of one pinned pre-release (`b5907`, `whisper-bin-win-cuda-12.4.0-x64.zip`,
   701 MB) and is unpacked only if its SHA-256 matches the one of that release. Updating means changing tag, file
@@ -185,8 +211,9 @@ voice speaks: the one named after it (`qwen:Serena,de_DE-kerstin-low`), otherwis
 | `qwen`: Qwen3-TTS CustomVoice (Alibaba Qwen, Apache 2.0) | Serena, Vivian, Sohee, Ono_Anna, Ryan, Aiden, Uncle_Fu, Dylan, Eric | a Python server Hermes starts, with [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (MIT) on PyTorch for CUDA 12.8 | environment into `~/.hermes/qwen` (about 3 GB; uv, its cache and Python are shared with Chatterbox's `~/.hermes/tts`), model file by file from Hugging Face (about 4.5 GB, 2.5 GB for 0.6B) | 4.5 GB (1.7B), 3 GB (0.6B) |
 
 Orpheus needs a running [Ollama](https://ollama.com); Hermes does not install it. Ollama unloads the model by itself
-when it has not been used for 15 minutes. The Qwen speakers are native speakers of Chinese, English, Japanese and
-Korean who also speak German; the German Orpheus speakers are German.
+when it has not been used for 15 minutes. Qwen stays loaded as long as a program that speaks with it runs, unless
+another model needs the room. The Qwen speakers are native speakers of Chinese, English, Japanese and Korean who
+also speak German; the German Orpheus speakers are German.
 
 **State: untested on a real machine.** The parts that need no model are covered by tests (who speaks when, the
 token layout of Orpheus, the calls to Ollama and Hugging Face, the door). That Ollama hands out Orpheus' sound
@@ -230,7 +257,8 @@ tools\haru.cmd
 opens its window (it builds the program first when the sources changed, and finds Java 21 by itself): fetching
 with size, progress and cancel; the folder; language; the character card, of which two come with it, one for a
 free conversation and one that only asks back and states nothing; the longest duration (900 s, and a graphics
-card that is too full for it is reported, the limit is never lowered silently); microphone and output device; a
+card that is too full for it, also without the models that nobody is using, is reported, the limit is never lowered
+silently); microphone and output device; a
 reference recording. The microphone is open from the beginning of a conversation to its end. A conversation
 leaves a folder under `gespraeche` with both sides as WAV files, the computing time of every frame, and a report:
 median and 99th percentile of the computing time per frame, frames left out because the voice fell behind, gaps

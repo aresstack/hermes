@@ -6,11 +6,7 @@ import com.google.gson.JsonParser;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -28,8 +24,9 @@ import java.util.zip.ZipInputStream;
 /**
  * Speech recognition on the NVIDIA graphics card: whisper.cpp's own server with its CUDA build, started by Hermes
  * on a loopback port, with the model kept in graphics memory so that an answer takes about as long as it takes to
- * say it. The program is the official Windows build of one pinned whisper.cpp release, checked against that
- * release's SHA-256 before it is unpacked; the model comes from the whisper.cpp collection on Hugging Face.
+ * say it. All programs on this computer that use this library share one such server ({@link GraphicsCard}). The
+ * program is the official Windows build of one pinned whisper.cpp release, checked against that release's SHA-256
+ * before it is unpacked; the model comes from the whisper.cpp collection on Hugging Face.
  */
 public final class GpuWhisper implements AutoCloseable {
     /** The pinned build: ggml-org/whisper.cpp, pre-release b5907 of 20.11.2026, CUDA 12.4 for x64. */
@@ -44,23 +41,30 @@ public final class GpuWhisper implements AutoCloseable {
     private final String model;
     private final String language;
     private final Downloads downloads;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    private final ModelServer server;
     private volatile String problem;
-    private volatile boolean warm;
-    private volatile boolean closed;
-    private Process server;
-    private int port;
 
     /**
      * @param home  Hermes' folder; the program goes to {@code whisper-cpp/<build>}, the model to {@code models}
      * @param model whisper.cpp model id such as {@code large-v3} or {@code large-v3-turbo}
+     * @param card  the graphics card the model is loaded onto
      */
-    public GpuWhisper(Path home, String model, String language, Downloads downloads) {
+    public GpuWhisper(Path home, String model, String language, Downloads downloads, GraphicsCard card) {
         this.programs = home.resolve("whisper-cpp").resolve(BUILD);
         this.modelFile = home.resolve("models").resolve("ggml-" + model + ".bin");
         this.model = model;
         this.language = language;
         this.downloads = downloads;
+        // The language is part of every request, so programs that listen in different languages share the model.
+        this.server = new ModelServer(card, new GraphicsCard.Model("whisper-" + GraphicsCard.Model.id(model),
+                "Whisper " + model, megabytes(model), true), programs.resolve("server.log"), Duration.ofMinutes(3),
+                this::command, port -> recognise(port, new float[Ear.RATE]));
+    }
+
+    /** What the model takes on the card: its file and about 900 MB to compute in (large-v3 measured: 3,846 MB). */
+    private static int megabytes(String model) {
+        if (model.contains("turbo")) return 2_500;
+        return model.startsWith("large") ? 3_900 : model.startsWith("medium") ? 2_400 : 1_500;
     }
 
     String programLabel() {
@@ -94,7 +98,8 @@ public final class GpuWhisper implements AutoCloseable {
                         URI.create(MODELS + modelFile.getFileName()), modelFile)))) {
                     return;
                 }
-                start();
+                problem = null;
+                server.ahead();
             } catch (Exception failed) {
                 problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
             }
@@ -113,21 +118,39 @@ public final class GpuWhisper implements AutoCloseable {
     }
 
     /**
-     * True once the server runs and has recognised something: the first recognition after a start compiles the
-     * CUDA kernels for the card and took 54 s on an RTX 5080, every later one about half a second. Hermes does that
-     * first one itself, on silence, so no answer of the user has to wait for it.
+     * True once the server runs and has recognised something for this program: the first recognition after a start
+     * compiles the CUDA kernels for the card and took 54 s on an RTX 5080, every later one about half a second.
+     * Hermes does that first one itself, on silence, so no answer of the user has to wait for it.
      */
     public boolean ready() {
-        Process running = server;
-        return warm && running != null && running.isAlive();
+        return server.ready();
+    }
+
+    /**
+     * As {@link #ready()}, for somebody who is about to speak: when the model is not loaded, because another one
+     * needed the card or its process was ended, it is loaded again in the background, for the next time.
+     */
+    public boolean awake() {
+        if (server.ready()) return true;
+        if (installed()) server.wake();
+        return false;
+    }
+
+    /**
+     * Says that somebody is being listened to from now on, or no longer: meanwhile the model stays on the graphics
+     * card, whatever else would like to have its place, also when nobody is saying anything.
+     */
+    void listening(boolean on) {
+        server.held(on);
     }
 
     /** One line for the status tool. */
     public String describe() {
         if (installed()) {
+            String failed = server.problem() != null ? server.problem() : problem;
             return model + " auf der Grafikkarte (whisper.cpp " + BUILD + ")"
-                    + (ready() ? "" : ", wird gerade geladen")
-                    + (problem == null ? "" : "; letzter Fehler: " + problem);
+                    + (ready() ? "" : server.loading() ? ", wird gerade geladen" : ", nicht geladen")
+                    + (failed == null ? "" : "; letzter Fehler: " + failed);
         }
         StringBuilder text = new StringBuilder(model + " auf der Grafikkarte wird eingerichtet");
         for (String label : new String[]{programLabel(), modelLabel()}) {
@@ -138,13 +161,18 @@ public final class GpuWhisper implements AutoCloseable {
         return text.toString();
     }
 
-    /** @param audio 16 kHz mono samples in [-1, 1] */
+    /**
+     * @param audio 16 kHz mono samples in [-1, 1]
+     * @throws IOException also when the model is not loaded right now; it is then being loaded again, and the
+     *                     recogniser on the processor is quicker than waiting for that
+     */
     public synchronized String transcribe(float[] audio) throws IOException, InterruptedException {
-        start();
-        return recognise(audio);
+        if (!awake()) throw new IOException(server.problem() != null ? server.problem()
+                : "Das Modell ist gerade nicht auf der Grafikkarte");
+        return recognise(server.port(), audio);
     }
 
-    private String recognise(float[] audio) throws IOException, InterruptedException {
+    private String recognise(int port, float[] audio) throws IOException, InterruptedException {
         String boundary = "hermes" + System.nanoTime();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         field(body, boundary, "response_format", "json");
@@ -154,78 +182,30 @@ public final class GpuWhisper implements AutoCloseable {
                 + "Content-Type: audio/wav\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         body.write(wav(audio));
         body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        HttpResponse<String> response = http.send(HttpRequest.newBuilder(
-                        URI.create("http://127.0.0.1:" + port + "/inference"))
-                .timeout(Duration.ofSeconds(180))
-                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(),
-                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (response.statusCode() != 200) {
-            throw new IOException("whisper.cpp antwortet mit HTTP " + response.statusCode() + ": "
-                    + abbreviated(response.body()));
-        }
-        JsonElement parsed = JsonParser.parseString(response.body());
+        String answer = new String(server.post(port, "/inference", "multipart/form-data; boundary=" + boundary,
+                body.toByteArray(), Duration.ofSeconds(180)), StandardCharsets.UTF_8);
+        JsonElement parsed = JsonParser.parseString(answer);
         if (!parsed.isJsonObject() || !parsed.getAsJsonObject().has("text")) {
-            throw new IOException("whisper.cpp antwortet ohne Text: " + abbreviated(response.body()));
+            throw new IOException("whisper.cpp antwortet ohne Text: " + abbreviated(answer));
         }
-        problem = null;
         return parsed.getAsJsonObject().get("text").getAsString().replaceAll("\\s+", " ").strip();
     }
 
-    /** Starts the server and waits until the model is loaded; does nothing while it is running. */
-    private synchronized void start() throws IOException, InterruptedException {
-        // Closed while program or model were still on their way: no server is started for nobody.
-        if (closed) throw new IOException("Die Spracherkennung ist beendet.");
-        if (server != null && server.isAlive()) return;
-        warm = false;
+    private ProcessBuilder command(int port) throws IOException {
         Path executable = executable();
         if (executable == null || !Files.isRegularFile(modelFile)) {
             throw new IOException("whisper.cpp ist noch nicht eingerichtet.");
         }
         stopLeftOver();
-        try (ServerSocket free = new ServerSocket(0)) {
-            port = free.getLocalPort();
-        }
-        Path log = programs.resolve("server.log");
-        server = new ProcessBuilder(executable.toString(), "-m", modelFile.toString(), "--host", "127.0.0.1",
+        return new ProcessBuilder(executable.toString(), "-m", modelFile.toString(), "--host", "127.0.0.1",
                 "--port", String.valueOf(port), "-l", language)
                 .directory(executable.getParent().toFile())
-                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        Files.writeString(pidFile(), String.valueOf(server.pid()));
-        long deadline = System.nanoTime() + Duration.ofSeconds(180).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (!server.isAlive()) {
-                throw new IOException("whisper.cpp hat sich beendet (Code " + server.exitValue() + "): "
-                        + lastLines(log));
-            }
-            try {
-                http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/"))
-                        .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding());
-                // It answers, so the model is loaded. One recognition on a second of silence warms it up.
-                recognise(new float[Ear.RATE]);
-                warm = true;
-                return;
-            } catch (java.net.ConnectException | java.net.http.HttpTimeoutException notYet) {
-                Thread.sleep(300);
-            }
-        }
-        server.destroyForcibly();
-        throw new IOException("whisper.cpp hat das Modell nicht innerhalb von drei Minuten geladen: "
-                + lastLines(log));
+                .redirectErrorStream(true).redirectOutput(programs.resolve("server.log").toFile());
     }
 
     /**
-     * Where this program notes its server: one file per program that uses the library, named after that
-     * program's own process, because several of them (the Hermes service, an application) share the folder and
-     * each runs a server of its own.
-     */
-    private Path pidFile() {
-        return programs.resolve("server-" + ProcessHandle.current().pid() + ".pid");
-    }
-
-    /**
-     * A server whose program was ended hard would keep the model in graphics memory for nothing. Only servers
-     * whose own program is gone are stopped: one that belongs to another running program is that program's.
+     * Until January 2027 each program ran a server of its own and noted it here ({@code server-<program>.pid}).
+     * One that such a program left behind is ended; one whose program still runs is that program's.
      */
     private void stopLeftOver() {
         try (Stream<Path> notes = Files.list(programs)) {
@@ -313,23 +293,9 @@ public final class GpuWhisper implements AutoCloseable {
         return line.length() > 300 ? line.substring(0, 300) + "…" : line;
     }
 
-    private static String lastLines(Path log) {
-        try {
-            List<String> lines = Files.readAllLines(log);
-            return abbreviated(String.join(" | ", lines.subList(Math.max(0, lines.size() - 6), lines.size())));
-        } catch (IOException | RuntimeException unreadable) {
-            return "kein Protokoll lesbar";
-        }
-    }
-
+    /** Leaves the model; its server ends when no other program uses it. */
     @Override
-    public synchronized void close() {
-        closed = true;
-        if (server != null) server.destroyForcibly();
-        try {
-            Files.deleteIfExists(pidFile());
-        } catch (IOException ignored) {
-            // Nothing depends on it.
-        }
+    public void close() {
+        server.close();
     }
 }

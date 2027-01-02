@@ -19,7 +19,7 @@ import java.util.function.Function;
  * A worker for tests: it says one line first and answers every message it gets with the lines a function gives
  * for it, over pipes as a real worker does over its standard input and output.
  */
-final class FakeSpeechWorker implements SpeechCppWorker.Link {
+public final class FakeSpeechWorker implements SpeechCppWorker.Link {
     /** What a worker with Haru says when its model is loaded. */
     static final String READY = "{\"type\":\"ready\",\"protocol\":4,\"version\":\"0.21.0\",\"model\":{\"task\":"
             + "\"dialogue\",\"sample_rate\":24000,\"frame_samples\":3200,\"device\":\"Vulkan0\"}}";
@@ -65,6 +65,18 @@ final class FakeSpeechWorker implements SpeechCppWorker.Link {
         }, "fake-speech-worker");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    /**
+     * The same as a process of its own, started as speech.cpp's worker is; one whose model file is not there says so
+     * and ends.
+     */
+    public static void main(String[] arguments) throws IOException {
+        boolean there = java.nio.file.Files.exists(java.nio.file.Path.of(arguments[1]));
+        System.err.println(String.join(" ", arguments));
+        System.out.println(there ? READY : error("fatal", "model_file", null, "no such file"));
+        BufferedReader hears = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        while (there && hears.readLine() != null) System.out.println(chunk(0.25f, "Wort"));
     }
 
     /** One frame of the worker's sound as a {@code chunk}: every sample has that value. */

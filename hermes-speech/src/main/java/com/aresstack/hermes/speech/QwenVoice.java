@@ -2,26 +2,21 @@ package com.aresstack.hermes.speech;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
 /**
  * Qwen3-TTS CustomVoice (Alibaba Qwen, Apache 2.0): nine speakers in one model, computed on the graphics card by
- * a small Python server that Hermes starts on a loopback port and that keeps the model loaded, as with
- * Chatterbox ({@link NeuralVoice}). Under Windows the model needs PyTorch; there is no runtime without Python
- * for Windows yet.
+ * a small Python server that Hermes starts on a loopback port and that keeps the model loaded for all programs
+ * that speak with it ({@link ModelServer}), as with Chatterbox ({@link NeuralVoice}). Under Windows the model
+ * needs PyTorch; there is no runtime without Python for Windows yet.
  *
  * <p>Runtime and model are fetched only when the user asks ({@link #install()}): the Python environment with
  * PyTorch for CUDA 12.8 goes to {@code ~/.hermes/qwen}, sharing uv, its cache and the Python of Chatterbox's
@@ -50,24 +45,22 @@ public final class QwenVoice implements Generator {
     private final String language;
     private final Downloads downloads;
     private final HuggingFace huggingFace;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    private volatile boolean ready;
-    private volatile boolean warming;
+    private final ModelServer server;
     private volatile String problem;
     private volatile Process setup;
-    private Process server;
-    private int port;
 
     /**
      * @param hermes   Hermes' folder; this voice lives in {@code qwen}, uv and its cache in {@code tts}
      * @param model    the model on Hugging Face, e.g. {@code Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}
      * @param language the language to speak, as Hermes names it ({@code de})
+     * @param card     the graphics card the model is loaded onto
      */
-    public QwenVoice(Path hermes, String model, String language, Downloads downloads) {
-        this(hermes, model, language, downloads, new HuggingFace());
+    public QwenVoice(Path hermes, String model, String language, Downloads downloads, GraphicsCard card) {
+        this(hermes, model, language, downloads, card, new HuggingFace());
     }
 
-    QwenVoice(Path hermes, String model, String language, Downloads downloads, HuggingFace huggingFace) {
+    QwenVoice(Path hermes, String model, String language, Downloads downloads, GraphicsCard card,
+              HuggingFace huggingFace) {
         if (!model.matches("[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")) {
             throw new IllegalArgumentException("QWEN_MODEL must name a model on Hugging Face as owner/name: " + model);
         }
@@ -77,6 +70,11 @@ public final class QwenVoice implements Generator {
         this.language = LANGUAGES.getOrDefault(language, "German");
         this.downloads = downloads;
         this.huggingFace = huggingFace;
+        // The server speaks its first, slow sentence itself before it answers.
+        this.server = new ModelServer(card, new GraphicsCard.Model(
+                GraphicsCard.Model.id(model.substring(model.indexOf('/') + 1)), "Qwen3-TTS",
+                model.contains("0.6B") ? 3_000 : 4_500, true), home.resolve("qwen.log"), Duration.ofMinutes(5),
+                this::command, port -> { });
     }
 
     @Override
@@ -134,26 +132,12 @@ public final class QwenVoice implements Generator {
 
     @Override
     public boolean ready() {
-        Process running = server;
-        return ready && running != null && running.isAlive();
+        return server.ready();
     }
 
     @Override
     public void warmUp() {
-        if (ready() || warming || !installed()) return;
-        warming = true;
-        Thread worker = new Thread(() -> {
-            try {
-                start();
-                problem = null;
-            } catch (Exception failed) {
-                problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
-            } finally {
-                warming = false;
-            }
-        }, "hermes-qwen-warm-up");
-        worker.setDaemon(true);
-        worker.start();
+        if (installed()) server.wake();
     }
 
     @Override
@@ -253,7 +237,7 @@ public final class QwenVoice implements Generator {
             setup = null;
         }
         if (process.exitValue() != 0) {
-            throw new IOException("Einrichtung gescheitert (Code " + process.exitValue() + "): " + lastLines(log));
+            throw new IOException("Einrichtung gescheitert (Code " + process.exitValue() + "): " + ModelServer.lastLines(log));
         }
     }
 
@@ -275,65 +259,33 @@ public final class QwenVoice implements Generator {
     @Override
     public synchronized byte[] synthesize(String speaker, String sentence) throws IOException, InterruptedException {
         String who = Generator.speaker(this, speaker);
+        String body = "{\"text\":" + NeuralVoice.json(sentence) + ",\"speaker\":" + NeuralVoice.json(who)
+                + ",\"language\":" + NeuralVoice.json(language) + "}";
         try {
-            start();
-            String body = "{\"text\":" + NeuralVoice.json(sentence) + ",\"speaker\":" + NeuralVoice.json(who)
-                    + ",\"language\":" + NeuralVoice.json(language) + "}";
-            HttpResponse<byte[]> response = http.send(HttpRequest.newBuilder(
-                            URI.create("http://127.0.0.1:" + port + "/speak"))
-                    .timeout(Duration.ofSeconds(120))
-                    .header("Content-Type", "application/json; charset=utf-8")
-                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build(),
-                    HttpResponse.BodyHandlers.ofByteArray());
-            if (response.statusCode() != 200) {
-                throw new IOException("Qwen3-TTS antwortet mit HTTP " + response.statusCode() + ": "
-                        + new String(response.body(), StandardCharsets.UTF_8).strip());
-            }
+            byte[] wav = server.post(server.port(), "/speak", "application/json; charset=utf-8",
+                    body.getBytes(StandardCharsets.UTF_8), Duration.ofSeconds(120));
             problem = null;
-            return response.body();
+            return wav;
         } catch (IOException failed) {
             problem = failed.getMessage();
             throw failed;
         }
     }
 
-    private synchronized void start() throws IOException, InterruptedException {
-        if (server != null && server.isAlive()) return;
-        ready = false;
+    private ProcessBuilder command(int port) throws IOException {
         if (!installed()) throw new IOException("Qwen3-TTS ist nicht auf dem Rechner.");
         Path script = home.resolve(SCRIPT);
         try (InputStream source = QwenVoice.class.getResourceAsStream(SCRIPT)) {
             if (source == null) throw new IOException(SCRIPT + " fehlt im Programm.");
             Files.copy(source, script, StandardCopyOption.REPLACE_EXISTING);
         }
-        try (ServerSocket free = new ServerSocket(0)) {
-            port = free.getLocalPort();
-        }
-        Path log = home.resolve("qwen.log");
-        List<String> command = new ArrayList<>(List.of(python().toString(), "-u", script.toString(),
-                String.valueOf(port), String.valueOf(ProcessHandle.current().pid()), modelFolder().toString()));
-        ProcessBuilder builder = new ProcessBuilder(command).directory(home.toFile()).redirectErrorStream(true)
-                .redirectOutput(log.toFile());
+        ProcessBuilder builder = new ProcessBuilder(python().toString(), "-u", script.toString(),
+                String.valueOf(port), modelFolder().toString())
+                .directory(home.toFile()).redirectErrorStream(true).redirectOutput(home.resolve("qwen.log").toFile());
         // The model is read from its folder; whatever the libraries cache stays inside Hermes' folder.
         builder.environment().put("HF_HOME", home.resolve("huggingface").toString());
         builder.environment().put("PYTHONUTF8", "1");
-        server = builder.start();
-        long deadline = System.nanoTime() + Duration.ofMinutes(5).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (!server.isAlive()) {
-                throw new IOException("Qwen3-TTS hat sich beendet (Code " + server.exitValue() + "): " + lastLines(log));
-            }
-            try {
-                http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/"))
-                        .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding());
-                ready = true;
-                return;
-            } catch (java.net.ConnectException | java.net.http.HttpTimeoutException notYet) {
-                Thread.sleep(500);
-            }
-        }
-        server.destroyForcibly();
-        throw new IOException("Qwen3-TTS war nach 5 Minuten nicht geladen: " + lastLines(log));
+        return builder;
     }
 
     @Override
@@ -346,27 +298,15 @@ public final class QwenVoice implements Generator {
             }
             return text.toString();
         }
+        String failed = server.problem() != null ? server.problem() : problem;
         return model + " auf der Grafikkarte"
-                + (ready() ? ", bereit" : warming ? ", wird gerade geladen" : ", wird beim ersten Satz geladen")
-                + (problem == null ? "" : "; letzter Fehler: " + problem);
-    }
-
-    private static String lastLines(Path log) {
-        try {
-            List<String> lines = Files.readAllLines(log);
-            String text = String.join(" | ", lines.subList(Math.max(0, lines.size() - 6), lines.size()));
-            return text.length() > 400 ? text.substring(text.length() - 400) : text;
-        } catch (IOException | RuntimeException unreadable) {
-            return "kein Protokoll lesbar";
-        }
+                + (ready() ? ", bereit" : server.loading() ? ", wird gerade geladen" : ", wird beim ersten Satz geladen")
+                + (failed == null ? "" : "; letzter Fehler: " + failed);
     }
 
     @Override
-    public synchronized void close() {
+    public void close() {
         cancel();
-        if (server == null) return;
-        // python.exe of a virtual environment is a launcher; the interpreter with the model is its child.
-        server.descendants().forEach(ProcessHandle::destroyForcibly);
-        server.destroyForcibly();
+        server.close();
     }
 }

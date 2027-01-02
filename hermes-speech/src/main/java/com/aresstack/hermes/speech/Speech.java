@@ -8,7 +8,8 @@ import java.nio.file.Path;
  * Ear and voice on this computer, for any program: open it once, speak with {@link #voices()}, hear with
  * {@link #ear()}, close it when the program ends. Everything runs on the machine itself; models and voices lie in
  * Hermes's home folder ({@code ~/.hermes}), which every program that uses this library shares, so what one of
- * them fetched is there for the others.
+ * them fetched is there for the others. They also share the graphics card: a model is loaded onto it once, for
+ * all of them together ({@link GraphicsCard}).
  *
  * <p>Opening costs nothing: no file is fetched, no model loaded and no program started. The voices are prepared
  * with the first call of {@link #voices()}, the recognition with the first call of {@link #ear()}; what is
@@ -59,6 +60,7 @@ public final class Speech implements AutoCloseable {
 
     private final Settings settings;
     private final Downloads downloads = new Downloads();
+    private final GraphicsCard card;
     private final NeuralVoice neural;
     private final PiperProgram piper;
     private final Voice voice;
@@ -71,11 +73,12 @@ public final class Speech implements AutoCloseable {
     private boolean gpuLoading;
     private boolean closed;
 
-    private Speech(Settings settings) {
+    private Speech(Settings settings, GraphicsCard card) {
         this.settings = settings;
+        this.card = card;
         Path home = settings.home();
         lifelike = "chatterbox".equals(settings.voiceEngine());
-        neural = new NeuralVoice(home.resolve("tts"), settings.language(), settings.voiceReference(), downloads);
+        neural = new NeuralVoice(home.resolve("tts"), settings.language(), settings.voiceReference(), card);
         piper = new PiperProgram(home, home.resolve("voices").resolve(settings.voice())
                 .resolve(settings.voice() + ".onnx"), downloads);
         Pronunciation pronunciation = new Pronunciation(home.resolve("aussprache.txt"));
@@ -85,9 +88,10 @@ public final class Speech implements AutoCloseable {
         // a caller names one that is on the machine.
         voices = new Voices(home, voice, downloads, pronunciation)
                 .with(new OrpheusVoice(home, settings.ollamaUrl(), settings.orpheusModel(), downloads))
-                .with(new QwenVoice(home, settings.qwenModel(), settings.language(), downloads));
+                .with(new QwenVoice(home, settings.qwenModel(), settings.language(), downloads, card));
         boolean onGraphicsCard = "gpu".equals(settings.whisperEngine());
-        gpu = onGraphicsCard ? new GpuWhisper(home, settings.whisperModel(), settings.language(), downloads) : null;
+        gpu = onGraphicsCard ? new GpuWhisper(home, settings.whisperModel(), settings.language(), downloads, card)
+                : null;
         ear = new Ear(home.resolve("models"),
                 Path.of(System.getProperty("user.home"), ".space-harvester", "models"),
                 onGraphicsCard ? Settings.PROCESSOR_MODEL : settings.whisperModel(), settings.language(), downloads,
@@ -101,10 +105,24 @@ public final class Speech implements AutoCloseable {
         return open(Settings.usual());
     }
 
-    /** Fetches, loads and starts nothing yet; only the home folder is created. */
+    /** As {@link #open(Settings, String)}, for a program that does not say its name. */
     public static Speech open(Settings settings) throws IOException {
+        return open(settings, "Prozess " + ProcessHandle.current().pid());
+    }
+
+    /**
+     * Fetches, loads and starts nothing yet; only the home folder is created.
+     *
+     * @param program this program's name, for the user and the other programs: they can then tell who has a model
+     *                on the graphics card
+     */
+    public static Speech open(Settings settings, String program) throws IOException {
+        return open(settings, GraphicsCard.ofThisComputer(program));
+    }
+
+    static Speech open(Settings settings, GraphicsCard card) throws IOException {
         Files.createDirectories(settings.home());
-        return new Speech(settings);
+        return new Speech(settings, card);
     }
 
     public Settings settings() {
@@ -154,8 +172,8 @@ public final class Speech implements AutoCloseable {
 
     /**
      * Loads ahead what is already on the machine, so the first sentence and the first answer do not wait for it:
-     * above all the recognition on the graphics card, whose first answer after a start takes up to a minute.
-     * Fetches nothing; on a machine that has nothing yet this does nothing.
+     * above all the recognition on the graphics card, whose first answer after a start takes up to a minute unless
+     * another program has it there already. Fetches nothing; on a machine that has nothing yet this does nothing.
      */
     public void warmUp() {
         if (voice.installed() && piper.installed()) prepareVoices();
@@ -185,16 +203,20 @@ public final class Speech implements AutoCloseable {
         loadGraphicsCard();
     }
 
-    /** Voice, recognition, microphone and pending downloads, in the user's language. */
+    /** Voice, recognition, graphics card, microphone and pending downloads, in the user's language. */
     public String describe() {
         String pending = downloads.describe();
         return "Stimme: " + voices.describe()
                 + "\nSpracherkennung: " + ear.describe()
+                + "\nGrafikkarte: " + card.describe()
                 + "\nMikrofon: " + ear.microphone() + " (vorhanden: " + String.join("; ", Ear.microphones()) + ")"
                 + (pending.isEmpty() ? "" : "\nDownloads:\n" + pending);
     }
 
-    /** Ends the programs that compute voices and recognition and frees the graphics memory they hold. */
+    /**
+     * Ends the programs that compute voices and recognition and frees the graphics memory they hold, except for the
+     * models that another program is using as well.
+     */
     @Override
     public synchronized void close() {
         if (closed) return;

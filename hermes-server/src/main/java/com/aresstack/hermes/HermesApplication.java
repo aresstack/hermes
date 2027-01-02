@@ -41,7 +41,7 @@ public final class HermesApplication {
     public static void main(String[] args) throws Exception {
         HermesConfig config = HermesConfig.fromEnvironment();
         // Ear and voice are the speech library's; this service is one program that uses it.
-        Speech speech = Speech.open(config.speech());
+        Speech speech = Speech.open(config.speech(), "Hermes");
         // Everything is fetched once, in the background; the tools say how far it is until then.
         speech.start();
         Voices voices = speech.voices();

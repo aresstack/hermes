@@ -15,7 +15,8 @@ import java.util.Locale;
 /**
  * Haru-4B (higurashi-ai, Apache 2.0): a model that listens and speaks at the same time, a frame of 133 ms at
  * 24 kHz at a time, in nine languages. It is computed on the graphics card by speech.cpp ({@link SpeechCpp}),
- * whose worker Hermes starts for one conversation and ends with it, which frees the graphics memory.
+ * whose worker Hermes starts for one conversation and ends with it, which frees the graphics memory. Models that
+ * nobody is using make room for it and come back afterwards ({@link GraphicsCard}).
  *
  * <p>Haru is a base model: it holds a conversation, but it is no source of facts and does not follow instructions
  * as an assistant does. It cannot speak a given text word for word.</p>
@@ -36,14 +37,15 @@ public final class HaruVoice implements ConversationVoice {
 
     /** Starts the worker; tests put a worker of their own here. */
     interface Starter {
-        SpeechCppWorker start(Path program, Path model, String device, List<String> options, Path log)
-                throws IOException, InterruptedException;
+        SpeechCppWorker start(GraphicsCard.Model onCard, Path program, Path model, String device,
+                              List<String> options, Path log) throws IOException, InterruptedException;
     }
 
     private final Path folder;
     private final Downloads downloads;
     private final SpeechCpp runtime;
     private final ModelFile model;
+    private final GraphicsCard card;
     private final Starter starter;
     private volatile boolean installing;
     private volatile SpeechCppWorker running;
@@ -52,18 +54,21 @@ public final class HaruVoice implements ConversationVoice {
 
     /**
      * @param folder where runtime and model lie, see {@link #place(Path)}
+     * @param card   the graphics card Haru shares with everything else the library has loaded there
      */
-    public HaruVoice(Path folder, Downloads downloads) {
-        this(folder, downloads, new HuggingFace(), SpeechCpp.Release.here(), MODEL,
-                (program, model, device, options, log) -> SpeechCppWorker.start(program, model, device, options, log, 600));
+    public HaruVoice(Path folder, Downloads downloads, GraphicsCard card) {
+        this(folder, downloads, new HuggingFace(), SpeechCpp.Release.here(), MODEL, card,
+                (onCard, program, model, device, options, log) ->
+                        SpeechCppWorker.start(card, onCard, program, model, device, options, log, 600));
     }
 
     HaruVoice(Path folder, Downloads downloads, HuggingFace huggingFace, SpeechCpp.Release release,
-              ModelFile.Pin pin, Starter starter) {
+              ModelFile.Pin pin, GraphicsCard card, Starter starter) {
         this.folder = folder.toAbsolutePath().normalize();
         this.downloads = downloads;
         this.runtime = new SpeechCpp(this.folder.resolve("speech.cpp"), downloads, release);
         this.model = new ModelFile(this.folder.resolve("modelle"), pin, downloads, huggingFace);
+        this.card = card;
         this.starter = starter;
     }
 
@@ -150,6 +155,20 @@ public final class HaruVoice implements ConversationVoice {
         // The weights, the keys and values (1.7 GB for an hour, speech.cpp's docs/models/haru.md) and what the
         // codec and the computation take beside them.
         return model.pin().size() + 1_700_000_000L * maxSeconds / 3600 + 400_000_000L;
+    }
+
+    /** One worker serves one program, so Haru is nothing that several programs could share. */
+    private GraphicsCard.Model onCard(int maxSeconds) {
+        return new GraphicsCard.Model("haru-4b", "Haru-4B", (int) (graphicsMemory(maxSeconds) >> 20), false);
+    }
+
+    /**
+     * Why a conversation of that length may not fit onto the graphics card, in the user's language, also when the
+     * models left it that nobody is using; null when it does or when nobody can say. {@link #begin} tries it all
+     * the same.
+     */
+    public String shortage(int maxSeconds) {
+        return card.shortage(onCard(maxSeconds));
     }
 
     @Override
@@ -258,7 +277,8 @@ public final class HaruVoice implements ConversationVoice {
                 // The graphics card and nothing else unless the property says so: a conversation that silently
                 // ran on the processor would be far too slow to be one. The worker reserves the conversation's
                 // memory for its longest duration when it warms up, so it is told that duration at its start.
-                worker = starter.start(runtime.program(), file, System.getProperty(DEVICE_PROPERTY, "gpu"),
+                worker = starter.start(onCard(opening.maxSeconds()), runtime.program(), file,
+                        System.getProperty(DEVICE_PROPERTY, "gpu"),
                         List.of("--max-seconds", Integer.toString(opening.maxSeconds())), log);
                 running = worker;
             } catch (SpeechCppWorker.Failure failure) {

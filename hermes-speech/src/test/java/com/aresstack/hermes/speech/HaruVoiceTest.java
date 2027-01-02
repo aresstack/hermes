@@ -51,7 +51,7 @@ class HaruVoiceTest {
     private volatile List<String> options;
     private volatile String device;
     private volatile Function<JsonObject, List<String>> answers = HaruVoiceTest::talks;
-    private volatile HaruVoice.Starter starter = (program, file, device, options, log) -> {
+    private volatile HaruVoice.Starter starter = (onCard, program, file, device, options, log) -> {
         this.device = device;
         this.options = options;
         fake = new FakeSpeechWorker(FakeSpeechWorker.READY, message -> answers.apply(message));
@@ -105,7 +105,8 @@ class HaruVoiceTest {
         return new HaruVoice(home.resolve("haru"), downloads, new HuggingFace(origin),
                 new SpeechCpp.Release("9.9.9", origin + "/speech.zip", archiveChecksum, archive.length, "speech"),
                 new ModelFile.Pin("jemand/Haru-Test", REVISION, "haru.gguf", model.length, modelChecksum),
-                (program, file, device, options, log) -> starter.start(program, file, device, options, log));
+                TestCard.of(home, "Haru-Testprogramm"), (onCard, program, file, device, options, log) ->
+                        starter.start(onCard, program, file, device, options, log));
     }
 
     private static void install(HaruVoice haru) throws InterruptedException {
@@ -280,6 +281,19 @@ class HaruVoiceTest {
         assertTrue(short10 > model.length);
     }
 
+    @Test
+    void saysBeforehandWhenTheGraphicsCardIsTooFull() throws Exception {
+        HaruVoice haru = haru();
+        assertEquals(null, haru.shortage(900), "a card nobody can measure is taken as it is");
+
+        Files.writeString(home.resolve("total.txt"), "200");
+        assertEquals("Auf der Grafikkarte ist kein Platz für Haru-4B: gebraucht werden etwa 0,8 GB, frei sind 0,2 GB "
+                + "von 0,2 GB.", haru.shortage(900));
+
+        Files.writeString(home.resolve("total.txt"), "1000");
+        assertEquals(null, haru.shortage(900));
+    }
+
     // ---- The conversation ----
 
     @Test
@@ -388,7 +402,7 @@ class HaruVoiceTest {
     void tooLittleGraphicsMemoryIsReportedAndTheDurationIsNotLowered() throws Exception {
         HaruVoice haru = installed();
         List<List<String>> starts = new CopyOnWriteArrayList<>();
-        starter = (program, file, device, options, log) -> {
+        starter = (onCard, program, file, device, options, log) -> {
             starts.add(options);
             throw SpeechCppWorker.failure(error("out_of_memory", null, "vulkan: out of device memory"));
         };
@@ -457,7 +471,7 @@ class HaruVoiceTest {
     void closingTheVoiceEndsTheLoadingOfTheModel() throws Exception {
         HaruVoice haru = installed();
         CountDownLatch loading = new CountDownLatch(1);
-        starter = (program, file, device, options, log) -> {
+        starter = (onCard, program, file, device, options, log) -> {
             loading.countDown();
             Thread.sleep(30_000);
             throw new IOException("Das Laden wurde nicht beendet.");

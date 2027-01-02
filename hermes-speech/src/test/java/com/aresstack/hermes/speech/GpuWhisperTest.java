@@ -69,7 +69,7 @@ class GpuWhisperTest {
 
     @Test
     void isNotInstalledBeforeProgramAndModelAreThere(@TempDir Path home) throws Exception {
-        GpuWhisper whisper = new GpuWhisper(home, "large-v3", "de", new Downloads());
+        GpuWhisper whisper = new GpuWhisper(home, "large-v3", "de", new Downloads(), TestCard.of(home, "Test"));
         assertFalse(whisper.installed());
         assertTrue(whisper.describe().contains("wird eingerichtet"));
 

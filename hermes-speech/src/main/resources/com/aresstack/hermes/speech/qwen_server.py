@@ -7,16 +7,14 @@ Started by Hermes with the Python of ~/.hermes/qwen. Listens on loopback only an
 
 The speaker can change from one request to the next: all of them are in the one CustomVoice model.
 
-Arguments: port, the process id of Hermes, the folder of the model. The server ends itself when Hermes is gone,
-however Hermes ended, so the model never stays in graphics memory without anyone using it.
+Arguments: port, the folder of the model. All programs that speak with this model share the one server, so it
+belongs to none of them: Hermes ends it when the last one has gone (GraphicsCard, ProcessGuard).
 
 Computed by faster-qwen3-tts (MIT), which replays the model's steps as CUDA graphs and is several times faster
 than the reference code.
 """
-import ctypes
 import io
 import json
-import os
 import sys
 import threading
 import wave
@@ -26,20 +24,7 @@ import numpy as np
 from faster_qwen3_tts import FasterQwen3TTS
 
 PORT = int(sys.argv[1])
-PARENT = int(sys.argv[2])
-MODEL_FOLDER = sys.argv[3]
-
-
-def end_with_parent():
-    synchronize = 0x00100000
-    handle = ctypes.windll.kernel32.OpenProcess(synchronize, False, PARENT)
-    if handle:
-        ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
-    os._exit(0)
-
-
-if os.name == "nt":
-    threading.Thread(target=end_with_parent, daemon=True).start()
+MODEL_FOLDER = sys.argv[2]
 
 MODEL = FasterQwen3TTS.from_pretrained(MODEL_FOLDER)
 LOCK = threading.Lock()
