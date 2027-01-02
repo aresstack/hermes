@@ -1,23 +1,21 @@
 package com.aresstack.hermes.speech;
 
+import com.google.gson.JsonObject;
+
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 
 /**
  * Haru-4B (higurashi-ai, Apache 2.0): a model that listens and speaks at the same time, a frame of 133 ms at
- * 24 kHz at a time, in nine languages. It is computed on the graphics card by speech.cpp (nyosegawa, MIT), whose
- * worker Hermes starts for one conversation and ends with it, which frees the graphics memory.
+ * 24 kHz at a time, in nine languages. It is computed on the graphics card by speech.cpp ({@link SpeechCpp}),
+ * whose worker Hermes starts for one conversation and ends with it, which frees the graphics memory.
  *
  * <p>Haru is a base model: it holds a conversation, but it is no source of facts and does not follow instructions
  * as an assistant does. It cannot speak a given text word for word.</p>
@@ -27,58 +25,44 @@ import java.util.Locale;
  * model of several gigabytes need not be on the system drive.</p>
  */
 public final class HaruVoice implements ConversationVoice {
-    /**
-     * What is fetched, from where, and what it must be.
-     *
-     * @param runtime        speech.cpp's release archive
-     * @param runtimeSha256  as the release's SHA256SUMS names it
-     * @param runtimeVersion the release
-     * @param program        the executable inside the archive
-     * @param model          the repository on Hugging Face
-     * @param revision       the commit the model is taken from
-     * @param file           the model file in that repository
-     */
-    record Pins(String runtime, String runtimeSha256, long runtimeSize, String runtimeVersion, String program,
-                String model, String revision, String file, long size, String sha256) {
-        /** speech.cpp 0.21.0 of 01.01.2027 (tag commit 438ef299) and the 8-bit model its catalogue names. */
-        static Pins here() {
-            boolean windows = System.getProperty("os.name", "").startsWith("Windows");
-            String release = "https://github.com/nyosegawa/speech.cpp/releases/download/v0.21.0/";
-            return new Pins(
-                    release + (windows ? "speech-0.21.0-windows-x64-vulkan.zip" : "speech-0.21.0-linux-x64-cpu.zip"),
-                    windows ? "1859732d6be42b0856af00b8bf1d7b8609a25822f8f7bfb357dd0a5e830e1945"
-                            : "a73615c7219e5926743d4eea4336ddf067781f3aa94a6595168451b4c0f8c691",
-                    windows ? 21_647_148L : 8044654L, "0.21.0", windows ? "speech.exe" : "speech",
-                    "sakasegawa/Haru-4B-GGUF", "fc026182f7bbfaa0400b2d44358a5e9e327b957f", "Haru-4B-Q8_0.gguf",
-                    6_623_102_720L, "c372a527e63ca4251429a48863535b8bca03ebd6f414bbf31f28a9d175349934");
-        }
-    }
-
+    /** The 8-bit file of Haru-4B as speech.cpp 0.21.0's catalogue names it, converted by speech.cpp's author. */
+    static final ModelFile.Pin MODEL = new ModelFile.Pin("sakasegawa/Haru-4B-GGUF",
+            "fc026182f7bbfaa0400b2d44358a5e9e327b957f", "Haru-4B-Q8_0.gguf", 6_623_102_720L,
+            "c372a527e63ca4251429a48863535b8bca03ebd6f414bbf31f28a9d175349934");
     /** The system property that names the device for speech.cpp; without it the graphics card, and nothing else. */
     static final String DEVICE_PROPERTY = "hermes.haru.device";
-    /** The frame Haru computes in: 3200 samples at 24 kHz, 133 ms. */
-    public static final int RATE = 24_000;
-    public static final int FRAME_SAMPLES = 3_200;
+    private static final String CONVERSATION = "gespraech";
+    private static final String VOICE = "stimme";
+
+    /** Starts the worker; tests put a worker of their own here. */
+    interface Starter {
+        SpeechCppWorker start(Path program, Path model, String device, List<String> options, Path log)
+                throws IOException, InterruptedException;
+    }
 
     private final Path folder;
     private final Downloads downloads;
-    private final HuggingFace huggingFace;
-    private final Pins pins;
+    private final SpeechCpp runtime;
+    private final ModelFile model;
+    private final Starter starter;
     private volatile boolean installing;
-    private volatile HaruWorker running;
+    private volatile SpeechCppWorker running;
 
     /**
-     * @param folder where runtime, model and the conversations' recordings lie, see {@link #place(Path)}
+     * @param folder where runtime and model lie, see {@link #place(Path)}
      */
     public HaruVoice(Path folder, Downloads downloads) {
-        this(folder, downloads, new HuggingFace(), Pins.here());
+        this(folder, downloads, new HuggingFace(), SpeechCpp.Release.here(), MODEL,
+                (program, model, device, options, log) -> SpeechCppWorker.start(program, model, device, options, log, 600));
     }
 
-    HaruVoice(Path folder, Downloads downloads, HuggingFace huggingFace, Pins pins) {
+    HaruVoice(Path folder, Downloads downloads, HuggingFace huggingFace, SpeechCpp.Release release,
+              ModelFile.Pin pin, Starter starter) {
         this.folder = folder.toAbsolutePath().normalize();
         this.downloads = downloads;
-        this.huggingFace = huggingFace;
-        this.pins = pins;
+        this.runtime = new SpeechCpp(this.folder.resolve("speech.cpp"), downloads, release);
+        this.model = new ModelFile(this.folder.resolve("modelle"), pin, downloads, huggingFace);
+        this.starter = starter;
     }
 
     /**
@@ -120,20 +104,15 @@ public final class HaruVoice implements ConversationVoice {
 
     @Override
     public Generator.Offer offer() {
-        return new Generator.Offer("Haru-4B", gigabytes(pins.size()) + " Modell und "
-                + megabytes(pins.runtimeSize()) + " Laufzeit", "etwa 7 GB", "Apache 2.0, Laufzeit MIT");
+        return new Generator.Offer("Haru-4B", gigabytes(model.pin().size()) + " Modell und "
+                + Math.round(runtime.release().size() / 1_000_000.0) + " MB Laufzeit", "etwa 7 GB",
+                "Apache 2.0, Laufzeit MIT");
     }
 
     @Override
     public String origin() {
-        return "Laufzeit: speech.cpp " + pins.runtimeVersion() + " (nyosegawa, MIT)\n"
-                + "  Quelle: " + pins.runtime() + "\n"
-                + "  Größe: " + megabytes(pins.runtimeSize()) + "\n"
-                + "  SHA-256: " + pins.runtimeSha256() + "\n"
-                + "Modell: " + pins.file() + " (Haru-4B von higurashi-ai, Apache 2.0, 8-Bit-Fassung)\n"
-                + "  Quelle: https://huggingface.co/" + pins.model() + ", Revision " + pins.revision() + "\n"
-                + "  Größe: " + gigabytes(pins.size()) + "\n"
-                + "  SHA-256: " + pins.sha256() + "\n"
+        return runtime.origin() + "\n"
+                + model.origin("Haru-4B von higurashi-ai, Apache 2.0, 8-Bit-Fassung") + "\n"
                 + "Ablageort: " + folder;
     }
 
@@ -154,78 +133,21 @@ public final class HaruVoice implements ConversationVoice {
         return List.of(runtimeLabel(), modelLabel(), checkLabel());
     }
 
-    private Path runtimeFolder() {
-        return folder.resolve("speech.cpp").resolve(pins.runtimeVersion());
-    }
-
-    /** speech.cpp's executable. */
-    Path program() {
-        return runtimeFolder().resolve(pins.program());
-    }
-
-    /** Written when the archive has passed its check and is unpacked; holds the checksum it passed. */
-    private Path runtimeComplete() {
-        return runtimeFolder().resolve(".vollstaendig");
-    }
-
-    boolean runtimeInstalled() {
-        try {
-            return Files.isRegularFile(program()) && Files.isRegularFile(runtimeComplete())
-                    && pins.runtimeSha256().equals(Files.readString(runtimeComplete(), StandardCharsets.UTF_8).strip());
-        } catch (IOException unreadable) {
-            return false;
-        }
-    }
-
-    private Path ownModel() {
-        return folder.resolve("modelle").resolve(pins.file());
-    }
-
-    /** Where speech.cpp keeps the same file when the user fetched it with speech.cpp itself. */
-    private Path foreignModel() {
-        String local = System.getenv("LOCALAPPDATA");
-        Path cache = local != null && !local.isBlank() ? Path.of(local, "speech.cpp", "models")
-                : Path.of(System.getProperty("user.home"), ".cache", "speech.cpp", "models");
-        return cache.resolve(pins.model().replace("/", "--")).resolve(pins.sha256()).resolve(pins.file());
-    }
-
-    /** Names the file that passed the check, with its size and time, so that it is not read again at every start. */
-    private Path checked() {
-        return folder.resolve("modelle").resolve(pins.file() + ".geprueft");
-    }
-
-    /** The model file that has passed its check, or null when there is none. */
-    Path model() {
-        try {
-            if (!Files.isRegularFile(checked())) return null;
-            List<String> note = Files.readAllLines(checked(), StandardCharsets.UTF_8);
-            if (note.size() < 4 || !pins.sha256().equals(note.get(1))) return null;
-            Path file = Path.of(note.get(0));
-            if (!Files.isRegularFile(file) || Files.size(file) != Long.parseLong(note.get(2))
-                    || Files.getLastModifiedTime(file).toMillis() != Long.parseLong(note.get(3))) {
-                return null;
-            }
-            return file;
-        } catch (IOException | RuntimeException unreadable) {
-            return null;
-        }
-    }
-
     @Override
     public boolean installed() {
-        return runtimeInstalled() && model() != null;
+        return runtime.installed() && model.checked() != null;
     }
 
     @Override
     public long missingBytes() {
-        long missing = runtimeInstalled() ? 0 : pins.runtimeSize();
-        if (model() != null || Files.isRegularFile(ownModel()) || Files.isRegularFile(foreignModel())) return missing;
-        Path part = ownModel().resolveSibling(pins.file() + ".part");
-        try {
-            return missing + Math.max(0, pins.size() - (Files.isRegularFile(part) ? Files.size(part) : 0));
-        } catch (IOException unreadable) {
-            return missing + pins.size();
-        }
+        return runtime.missingBytes() + model.missingBytes();
+    }
+
+    /** What the graphics card has to hold for a conversation of that length, in bytes; an estimate. */
+    public long graphicsMemory(int maxSeconds) {
+        // The weights, the keys and values (1.7 GB for an hour, speech.cpp's docs/models/haru.md) and what the
+        // codec and the computation take beside them.
+        return model.pin().size() + 1_700_000_000L * maxSeconds / 3600 + 400_000_000L;
     }
 
     @Override
@@ -245,31 +167,16 @@ public final class HaruVoice implements ConversationVoice {
                     throw new IOException("In " + folder + " sind nur " + gigabytes(free) + " frei, gebraucht werden "
                             + gigabytes(missing) + ". Ein anderer Ablageort lässt sich einstellen.");
                 }
-                if (!runtimeInstalled()) fetchRuntime();
-                downloads.finished(runtimeLabel(), pins.runtimeSize());
+                runtime.fetch(runtimeLabel());
                 step = modelLabel();
-                Path file = model();
-                if (file == null) {
-                    // What is on the machine already is used: the own file, or the one speech.cpp fetched itself.
-                    file = Files.isRegularFile(ownModel()) ? ownModel()
-                            : Files.isRegularFile(foreignModel()) ? foreignModel() : null;
-                    if (file == null) {
-                        List<Downloads.File> files = huggingFace.downloads(pins.model(), pins.revision(),
-                                List.of(new HuggingFace.Entry(pins.file(), pins.size())), ownModel().getParent());
-                        if (!downloads.fetchNow(modelLabel(), files, pins.size())) {
-                            downloads.fail(checkLabel(), downloads.cancelled(modelLabel()) ? "abgebrochen"
-                                    : "das Modell fehlt noch");
-                            return;
-                        }
-                        file = ownModel();
-                    }
-                    downloads.finished(modelLabel(), Files.size(file));
-                    step = checkLabel();
-                    check(file);
-                } else {
-                    downloads.finished(modelLabel(), Files.size(file));
+                try {
+                    model.fetch(modelLabel(), checkLabel());
+                } catch (Exception failed) {
+                    // The model's own step is over once the file is there; what fails after it is the check.
+                    Downloads.State state = downloads.state(modelLabel());
+                    if (state != null && state.finished() && state.error() == null) step = checkLabel();
+                    throw failed;
                 }
-                downloads.finished(checkLabel(), Files.size(file));
             } catch (InterruptedException interrupted) {
                 failFrom(step, "abgebrochen");
             } catch (Exception failed) {
@@ -304,57 +211,6 @@ public final class HaruVoice implements ConversationVoice {
         for (String label : labels()) downloads.cancel(label);
     }
 
-    private void fetchRuntime() throws Exception {
-        Path archive = folder.resolve("speech.cpp").resolve(pins.runtime().substring(pins.runtime().lastIndexOf('/') + 1));
-        if (!downloads.fetchNow(runtimeLabel(), List.of(new Downloads.File(URI.create(pins.runtime()), archive, true)),
-                pins.runtimeSize())) {
-            String reason = downloads.describe(runtimeLabel());
-            if (downloads.cancelled(runtimeLabel())) throw new InterruptedException();
-            throw new IOException("speech.cpp ließ sich nicht laden: " + reason);
-        }
-        if (!pins.runtimeSha256().equals(sha256(archive, runtimeLabel()))) {
-            Files.deleteIfExists(archive);
-            throw new IOException("speech.cpp: Die Prüfsumme stimmt nicht, die Datei wurde verworfen.");
-        }
-        GpuWhisper.unpack(archive, runtimeFolder());
-        program().toFile().setExecutable(true);
-        Files.writeString(runtimeComplete(), pins.runtimeSha256(), StandardCharsets.UTF_8);
-        Files.deleteIfExists(archive);
-    }
-
-    /** Reads the whole model file once and notes that it is the one that was fixed; a wrong file is discarded. */
-    private void check(Path file) throws Exception {
-        long size = Files.size(file);
-        String found = size == pins.size() ? sha256(file, checkLabel()) : "";
-        if (!pins.sha256().equals(found)) {
-            // A file of another program is not Hermes's to delete; it is only not used.
-            boolean own = file.equals(ownModel());
-            if (own) Files.deleteIfExists(file);
-            throw new IOException(size != pins.size()
-                    ? "Das Modell hat " + size + " Bytes statt " + pins.size() + (own ? ", die Datei wurde verworfen." : ".")
-                    : "Die Prüfsumme des Modells stimmt nicht" + (own ? ", die Datei wurde verworfen." : "."));
-        }
-        Files.createDirectories(checked().getParent());
-        Files.write(checked(), List.of(file.toString(), pins.sha256(), Long.toString(size),
-                Long.toString(Files.getLastModifiedTime(file).toMillis())), StandardCharsets.UTF_8);
-    }
-
-    /** The file's SHA-256, shown as progress under the label and stopped when the label is cancelled. */
-    private String sha256(Path file, String label) throws Exception {
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        long size = Files.size(file), done = 0;
-        try (InputStream in = Files.newInputStream(file)) {
-            byte[] buffer = new byte[1 << 20];
-            for (int read; (read = in.read(buffer)) > 0; ) {
-                if (downloads.cancelled(label)) throw new InterruptedException();
-                digest.update(buffer, 0, read);
-                done += read;
-                downloads.progress(label, done, size);
-            }
-        }
-        return HexFormat.of().formatHex(digest.digest());
-    }
-
     @Override
     public String describe() {
         if (running != null) return "Haru führt ein Gespräch";
@@ -379,8 +235,8 @@ public final class HaruVoice implements ConversationVoice {
      */
     @Override
     public Conversation begin(Opening opening) throws IOException, InterruptedException {
-        Path file = model();
-        if (!runtimeInstalled() || file == null) {
+        Path file = model.checked();
+        if (!runtime.installed() || file == null) {
             throw new IOException("Haru ist noch nicht vollständig geladen und geprüft.");
         }
         if (opening.maxSeconds() <= 0 || opening.maxSeconds() > 3600) {
@@ -390,56 +246,141 @@ public final class HaruVoice implements ConversationVoice {
         if (opening.reference() != null && !Files.isRegularFile(opening.reference())) {
             throw new IOException("Die Referenzaufnahme gibt es nicht: " + opening.reference());
         }
-        HaruWorker worker;
+        SpeechCppWorker worker;
         synchronized (this) {
             if (running != null) throw new IOException("Haru führt schon ein Gespräch.");
             Path log = folder.resolve("protokolle").resolve("speech-cpp-"
                     + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")) + ".log");
-            // The graphics card and nothing else unless the property says so: a conversation that silently ran on
-            // the processor would be far too slow to be one.
-            worker = HaruWorker.start(program(), file, System.getProperty(DEVICE_PROPERTY, "gpu"),
-                    opening.maxSeconds(), log, 600);
+            try {
+                // The graphics card and nothing else unless the property says so: a conversation that silently
+                // ran on the processor would be far too slow to be one. The worker reserves the conversation's
+                // memory for its longest duration when it warms up, so it is told that duration at its start.
+                worker = starter.start(runtime.program(), file, System.getProperty(DEVICE_PROPERTY, "gpu"),
+                        List.of("--max-seconds", Integer.toString(opening.maxSeconds())), log);
+            } catch (SpeechCppWorker.Failure failure) {
+                throw explained(failure, opening.maxSeconds());
+            }
             running = worker;
         }
         try {
-            if (opening.reference() != null) worker.addVoice(opening.reference());
-            return new Talk(worker, worker.open(opening, opening.reference() != null));
+            return new Talk(worker, opening);
         } catch (IOException | InterruptedException | RuntimeException failed) {
             end(worker);
             throw failed;
         }
     }
 
-    private void end(HaruWorker worker) {
+    /** What speech.cpp refused, said for a conversation. */
+    private static IOException explained(SpeechCppWorker.Failure failure, int maxSeconds) {
+        String own = failure.getMessage();
+        String cause = own.contains("(speech.cpp: ") ? " " + own.substring(own.indexOf("(speech.cpp: ")) : "";
+        if ("out_of_memory".equals(failure.code())) {
+            return new IOException("Der Grafikspeicher reicht für ein Gespräch von " + maxSeconds
+                    + " Sekunden nicht. Die Obergrenze wurde nicht gesenkt." + cause);
+        }
+        if ("out_of_range".equals(failure.code()) && "max_seconds".equals(failure.option())) {
+            return new IOException("Das Gespräch hat die eingestellte Höchstdauer von " + maxSeconds
+                    + " Sekunden erreicht.");
+        }
+        return failure;
+    }
+
+    private void end(SpeechCppWorker worker) {
         worker.close();
         synchronized (this) {
             if (running == worker) running = null;
         }
     }
 
+    /** One conversation over the worker's dialogue messages (speech.cpp, {@code docs/worker.md}). */
     private final class Talk implements Conversation {
-        private final HaruWorker worker;
+        private final SpeechCppWorker worker;
+        private final int rate;
+        private final int frameSamples;
+        private final String device;
+        private final int maxSeconds;
         private final Frame first;
         private volatile boolean muted;
+        private int sent;
 
-        Talk(HaruWorker worker, Frame first) {
+        Talk(SpeechCppWorker worker, Opening opening) throws IOException, InterruptedException {
             this.worker = worker;
-            this.first = first;
+            this.maxSeconds = opening.maxSeconds();
+            JsonObject information = worker.model();
+            if (!"dialogue".equals(SpeechCppWorker.text(information, "task")) || !information.has("frame_samples")) {
+                throw new IOException("Die Modelldatei ist kein Gesprächsmodell.");
+            }
+            rate = information.get("sample_rate").getAsInt();
+            frameSamples = information.get("frame_samples").getAsInt();
+            device = SpeechCppWorker.text(information, "device");
+            if (opening.reference() != null) addVoice(opening.reference());
+            JsonObject request = new JsonObject();
+            request.addProperty("type", "dialogue");
+            request.addProperty("id", CONVERSATION);
+            request.addProperty("sample_rate", rate);
+            request.addProperty("language", opening.language());
+            request.addProperty("max_seconds", opening.maxSeconds());
+            if (opening.reference() != null) request.addProperty("voice", VOICE);
+            Card card = opening.card();
+            if (card != null) {
+                add(request, "name", card.name());
+                add(request, "persona", card.persona());
+                add(request, "gender", card.gender());
+                add(request, "backchannel", card.backchannel());
+                add(request, "other_name", card.otherName());
+                add(request, "relationship", card.relationship());
+                add(request, "situation", card.situation());
+            }
+            worker.send(request);
+            // The start runs the card and the voice as a prompt before the first frame.
+            first = frame(120, "Haru hat nach zwei Minuten noch nicht begonnen.");
+        }
+
+        private static void add(JsonObject request, String option, String value) {
+            if (value != null && !value.isBlank()) request.addProperty(option, value.strip());
+        }
+
+        /** Gives the model the recording whose voice it takes over; encoding it takes a few seconds. */
+        private void addVoice(Path recording) throws IOException, InterruptedException {
+            JsonObject request = new JsonObject();
+            request.addProperty("type", "add_voice");
+            request.addProperty("id", VOICE);
+            request.addProperty("name", VOICE);
+            request.addProperty("path", recording.toAbsolutePath().toString());
+            worker.send(request);
+            JsonObject answer = worker.next(300, "Die Referenzaufnahme war nach fünf Minuten noch nicht verarbeitet.");
+            if (!"end".equals(SpeechCppWorker.text(answer, "type"))) {
+                throw new IOException("Die Referenzaufnahme ließ sich nicht verwenden. " + (answer.has("error")
+                        ? SpeechCppWorker.failure(answer.getAsJsonObject("error")).getMessage() : ""));
+            }
+        }
+
+        private Frame frame(int seconds, String late) throws IOException, InterruptedException {
+            JsonObject answer = worker.next(seconds, late);
+            String type = SpeechCppWorker.text(answer, "type");
+            if ("chunk".equals(type)) {
+                return new Frame(SpeechCppWorker.decode(SpeechCppWorker.text(answer, "pcm")),
+                        SpeechCppWorker.text(answer, "text"), true);
+            }
+            if ("error".equals(type)) {
+                throw explained(SpeechCppWorker.failure(answer.getAsJsonObject("error")), maxSeconds);
+            }
+            throw new IOException("speech.cpp beendete das Gespräch mit „" + type + "“.");
         }
 
         @Override
         public int rate() {
-            return worker.model().rate();
+            return rate;
         }
 
         @Override
         public int frameSamples() {
-            return worker.model().frameSamples();
+            return frameSamples;
         }
 
         @Override
         public String device() {
-            return worker.model().device();
+            return device;
         }
 
         @Override
@@ -449,7 +390,17 @@ public final class HaruVoice implements ConversationVoice {
 
         @Override
         public Frame hear(float[] microphone) throws IOException, InterruptedException {
-            return heard(worker.step(microphone));
+            if (microphone.length != frameSamples) {
+                throw new IllegalArgumentException("Ein Takt hat " + frameSamples + " Abtastwerte, nicht "
+                        + microphone.length);
+            }
+            JsonObject chunk = new JsonObject();
+            chunk.addProperty("type", "chunk");
+            chunk.addProperty("id", CONVERSATION);
+            chunk.addProperty("seq", sent++);
+            chunk.addProperty("pcm", SpeechCppWorker.encode(microphone));
+            worker.send(chunk);
+            return heard(frame(30, "Haru antwortet seit 30 Sekunden nicht mehr."));
         }
 
         /** Muted, the model still speaks into its own memory; only its sound does not leave this class. */
@@ -476,12 +427,8 @@ public final class HaruVoice implements ConversationVoice {
     @Override
     public void close() {
         cancel();
-        HaruWorker worker = running;
+        SpeechCppWorker worker = running;
         if (worker != null) end(worker);
-    }
-
-    private static String megabytes(long bytes) {
-        return String.format(Locale.GERMANY, "%,d MB", Math.round(bytes / 1_000_000.0));
     }
 
     private static String gigabytes(long bytes) {
