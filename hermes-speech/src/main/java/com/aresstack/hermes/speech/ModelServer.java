@@ -100,7 +100,7 @@ final class ModelServer implements AutoCloseable {
      * needs. When there is none, it is loaded as soon as another model has gone.
      */
     void ahead() {
-        inBackground();
+        inBackground(false);
     }
 
     /**
@@ -108,9 +108,7 @@ final class ModelServer implements AutoCloseable {
      * failed start nothing happens for a while, so that asking often does no harm.
      */
     void wake() {
-        if (ready() || System.nanoTime() - fullUntil < 0) return;
-        wanted = true;
-        inBackground();
+        if (System.nanoTime() - fullUntil >= 0) inBackground(true);
     }
 
     /**
@@ -123,22 +121,34 @@ final class ModelServer implements AutoCloseable {
         if (running != null) running.held(on);
     }
 
-    private synchronized void inBackground() {
-        if (ready() || closed || worker != null || System.nanoTime() - notBefore < 0) return;
+    private synchronized void inBackground(boolean now) {
+        if (ready() || closed) return;
+        if (worker != null) {
+            wanted |= now;
+            return;
+        }
+        if (System.nanoTime() - notBefore < 0) return;
+        wanted |= now;
         Thread thread = new Thread(() -> {
+            boolean full = false;
             try {
                 synchronized (loading) {
                     if (!ready()) load();
                 }
             } catch (GraphicsCard.Refused refused) {
-                waitForRoom();
+                full = true;
             } catch (IOException | RuntimeException failed) {
                 // Kept in problem().
             } catch (InterruptedException ended) {
                 // This program ends.
             } finally {
-                worker = null;
+                synchronized (this) {
+                    worker = null;
+                    wanted = false;
+                }
             }
+            // Only now: what it waits for may be there already, and this thread would stand in its own way.
+            if (full) waitForRoom();
         }, "hermes-load-" + model.id());
         thread.setDaemon(true);
         worker = thread;
@@ -175,7 +185,11 @@ final class ModelServer implements AutoCloseable {
             wanted = true;
             synchronized (loading) {
                 wanted = true;
-                if (!ready()) load();
+                try {
+                    if (!ready()) load();
+                } finally {
+                    wanted = false;
+                }
             }
         }
         GraphicsCard.Use running = use;
@@ -227,8 +241,6 @@ final class ModelServer implements AutoCloseable {
             problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
             notBefore = System.nanoTime() + REST.toNanos();
             throw failed;
-        } finally {
-            wanted = false;
         }
     }
 
