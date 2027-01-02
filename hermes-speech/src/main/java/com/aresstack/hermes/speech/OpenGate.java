@@ -129,6 +129,11 @@ final class OpenGate {
         return started;
     }
 
+    /** The silence that has followed the speech so far: what the gate waited before calling the turn over. */
+    int silentMillis() {
+        return started ? silent : 0;
+    }
+
     /** While the own voice sounds: it has been loud enough lately that words of the user may be in the recording. */
     boolean worthALook() {
         return !started && worthALook;
