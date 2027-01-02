@@ -71,7 +71,7 @@ final class Session {
         if (use == null || use.free() >= needed) return null;
         List<String> holders = GraphicsMemory.holders(4);
         return "Auf der Grafikkarte sind " + GraphicsMemory.gigabytes(use.free()) + " frei, Haru braucht für ein "
-                + "Gespräch von " + maxSeconds + " Sekunden etwa " + GraphicsMemory.gigabytes(needed) + "."
+                + "Gespräch von " + maxSeconds + " Sekunden geschätzt " + GraphicsMemory.gigabytes(needed) + "."
                 + (holders.isEmpty() ? "" : " Belegt ist der Speicher vor allem von: " + String.join(", ", holders) + ".")
                 + " Mit so wenig freiem Speicher rechnet Haru langsamer, und das Gespräch kann stocken.";
     }
