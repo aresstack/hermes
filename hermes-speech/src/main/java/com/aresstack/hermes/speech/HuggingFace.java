@@ -79,6 +79,21 @@ public final class HuggingFace {
      * @throws IOException when a path would leave the folder
      */
     public List<Downloads.File> downloads(String model, List<Entry> entries, Path folder) throws IOException {
+        return downloads(model, "main", entries, folder);
+    }
+
+    /**
+     * As {@link #downloads(String, List, Path)}, from one revision of the model: a branch, a tag or a commit. A
+     * full commit id names bytes that never change, so such a download is continued after an interruption.
+     *
+     * @throws IOException when a path would leave the folder
+     */
+    public List<Downloads.File> downloads(String model, String revision, List<Entry> entries, Path folder)
+            throws IOException {
+        if (!revision.matches("[A-Za-z0-9][A-Za-z0-9._-]*")) {
+            throw new IOException("Keine Revision eines Modells: " + revision);
+        }
+        boolean unchanging = revision.matches("[0-9a-f]{40}");
         Path root = folder.toAbsolutePath().normalize();
         List<Downloads.File> files = new ArrayList<>();
         for (Entry entry : entries) {
@@ -88,7 +103,8 @@ public final class HuggingFace {
             for (String part : entry.path().split("/")) {
                 path.append('/').append(URLEncoder.encode(part, StandardCharsets.UTF_8).replace("+", "%20"));
             }
-            files.add(new Downloads.File(URI.create(origin + "/" + model + "/resolve/main" + path), target));
+            files.add(new Downloads.File(URI.create(origin + "/" + model + "/resolve/" + revision + path), target,
+                    unchanging));
         }
         return files;
     }

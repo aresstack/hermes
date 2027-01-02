@@ -23,6 +23,9 @@ Speech runs on the machine itself: nothing you say and nothing Hermes says is se
 | `hermes-speech` | The library: ear and voice (Piper voices, the speech generators, Whisper, the open conversation). No HTTP, no MCP, no webserver. |
 | `hermes-server` | The MCP service for an outside assistant, started by the AresStack webserver. It is one application of the library and adds the desktop tools and the door for other programs. |
 
+`hermes-haru` is a small program beside them for trying one voice of the library, see
+[A voice that listens while it speaks](#a-voice-that-listens-while-it-speaks-haru-trial).
+
 ## Speech inside your own program
 
 A Java program that wants to hear and speak takes `hermes-speech` and needs no service beside it:
@@ -189,3 +192,60 @@ Korean who also speak German; the German Orpheus speakers are German.
 token layout of Orpheus, the calls to Ollama and Hugging Face, the door). That Ollama hands out Orpheus' sound
 tokens as text, that the SNAC decoder file loads in ONNX Runtime 1.17, that the Python packages resolve on Windows
 and what the two cost in graphics memory and time to the first sound beside Whisper is still to be measured.
+
+## A voice that listens while it speaks: Haru (trial)
+
+Piper and the generators speak a text they are given. Haru-4B (higurashi-ai, Apache 2.0) is another kind of model:
+it hears the microphone and speaks at the same time, one frame of 133 ms at 24 kHz after the other, in nine
+languages. It holds a conversation by itself. It is a base model: no source of facts, and it cannot speak a given
+text word for word.
+
+The library's seam for such a model is `ConversationVoice`: begin a conversation with a character card, a language
+and, if wanted, a recording whose voice it takes over; give it the microphone's sound frame by frame and get its
+own sound and text back; mute it without ending the conversation; end it, which frees the graphics memory.
+`HaruVoice` is the first implementation. It computes on the graphics card through
+[speech.cpp](https://github.com/nyosegawa/speech.cpp) (MIT), whose worker process it starts for one conversation
+and ends with it (`SpeechCpp`, `ModelFile` and `SpeechCppWorker` take any model speech.cpp computes). There is no
+way back to the processor or to another voice: what fails is reported in clear words.
+
+Nothing is fetched unless the user asks (`install()`), and then exactly this, each used only after its SHA-256
+matched:
+
+| What | Source | Size | SHA-256 |
+|---|---|---|---|
+| speech.cpp 0.21.0, Vulkan build for Windows | GitHub `nyosegawa/speech.cpp`, release `v0.21.0`, `speech-0.21.0-windows-x64-vulkan.zip` | 22 MB | `1859732d6be42b0856af00b8bf1d7b8609a25822f8f7bfb357dd0a5e830e1945` |
+| `Haru-4B-Q8_0.gguf` | Hugging Face `sakasegawa/Haru-4B-GGUF`, revision `fc026182f7bbfaa0400b2d44358a5e9e327b957f` | 6.6 GB | `c372a527e63ca4251429a48863535b8bca03ebd6f414bbf31f28a9d175349934` |
+
+Both are public. Hermes sends no access key, and a file that wanted a sign-in is reported, not got around. A
+download that was interrupted goes on where it ended. Runtime and model lie in `~/.hermes/haru` or in the folder
+the user chose (`HaruVoice.place`, remembered in `~/.hermes/haru-ort.txt`), so seven gigabytes need not be on the
+system drive. A model file that speech.cpp itself fetched earlier is checked and used instead of fetched again.
+
+`hermes-haru` is the program to try it with. A double click on
+
+```
+tools\haru.cmd
+```
+
+opens its window (it builds the program first when the sources changed, and finds Java 21 by itself): fetching
+with size, progress and cancel; the folder; language; the character card, of which two come with it, one for a
+free conversation and one that only asks back and states nothing; the longest duration (900 s, and a graphics
+card that is too full for it is reported, the limit is never lowered silently); microphone and output device; a
+reference recording. The microphone is open from the beginning of a conversation to its end. A conversation
+leaves a folder under `gespraeche` with both sides as WAV files, the computing time of every frame, and a report:
+median and 99th percentile of the computing time per frame, frames left out because the voice fell behind, gaps
+in the output, the most graphics memory in use, the time to Haru's first sound, Haru's text with its times, and
+every sentence of it that holds a number, a price, a company name or a judgement about securities. The first run
+wants headphones.
+
+For a machine nobody sits at, the program `hermes-haru` (`gradlew :hermes-haru:installDist`, then
+`hermes-haru\build\install\hermes-haru\bin\hermes-haru`) takes a word: `laden [folder]` fetches and checks,
+`messen recording.wav [rueckfragen]` holds a conversation with a recording in the microphone's place and plays
+nothing, `ton` gives the running output silence, `fenster` builds the window without showing it.
+
+**State (02.01.2027).** Measured on an RTX 5080, with recordings in the microphone's place and while two Whisper
+servers held 7.6 GB of the card's 16 GB: the model was loaded after 10 to 13 s (66 s the first time), a frame
+took 71 to 73 ms in the middle and 74 to 77 ms at the 99th percentile, the card stood at 15.1 GB. The running
+output took 300 frames of silence without a gap. Not run yet: a real microphone, audible output, the echo
+cancellation together with Haru, a reference recording. Everything else is covered by tests that need no
+microphone, loudspeaker, graphics card or network.
