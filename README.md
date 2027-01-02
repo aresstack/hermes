@@ -57,10 +57,10 @@ for that.
   one that uses it, also when that one crashed: under Windows it runs in a job object that only the programs using
   it hold.
 - Before a model is loaded, its need is compared with what `nvidia-smi` says is free. A model that nobody is using
-  (nobody is being listened to, and its last request was more than ten seconds ago) makes room for one that is
-  needed, and comes back by itself when that one has gone. When there is still no room, loading is refused instead
-  of overfilling the card, which would make everything on it slow: the recognition on the processor and the Piper
-  voices take over, and `status` says what fills the card.
+  (nobody is being listened to, no request is running, and the last one ended more than ten seconds ago) makes room
+  for one that is needed, and comes back by itself when that one has gone. When there is still no room, loading is
+  refused instead of overfilling the card, which would make everything on it slow: the recognition on the processor
+  and the Piper voices take over, and `status` says what fills the card.
 
 Recognition, Qwen3-TTS and Chatterbox work this way (`GraphicsCard`, `ModelServer`). Haru holds one conversation at
 a time and serves only the program that began it, so a second program is told who has it; it gets its room the same
