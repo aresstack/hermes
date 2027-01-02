@@ -46,12 +46,20 @@ public final class EchoProbe {
         line.open(format);
         line.start();
         final String path = play.getAbsolutePath().replace("'", "''");
+        final String device = args.length > 2 ? args[2] : "";
         Thread playback = new Thread(() -> {
             try {
                 Thread.sleep(1500);
-                new ProcessBuilder("powershell", "-NoProfile", "-Command",
-                        "(New-Object Media.SoundPlayer '" + path + "').PlaySync()")
-                        .redirectErrorStream(true).start().waitFor();
+                ProcessBuilder player = device.isEmpty()
+                        ? new ProcessBuilder("powershell", "-NoProfile", "-Command",
+                                "(New-Object Media.SoundPlayer '" + path + "').PlaySync()")
+                        : new ProcessBuilder("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                new File(play.getParentFile(), "play-on-device.ps1").getAbsolutePath(),
+                                play.getAbsolutePath(), device);
+                Process running = player.redirectErrorStream(true).start();
+                new java.io.BufferedReader(new java.io.InputStreamReader(running.getInputStream())).lines()
+                        .forEach(line -> System.out.println("[player] " + line));
+                running.waitFor();
                 System.out.println("Wiedergabe beendet.");
             } catch (Exception failed) {
                 System.out.println("Wiedergabe fehlgeschlagen: " + failed);
