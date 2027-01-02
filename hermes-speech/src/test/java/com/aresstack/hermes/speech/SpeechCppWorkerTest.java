@@ -2,8 +2,11 @@ package com.aresstack.hermes.speech;
 
 import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,6 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SpeechCppWorkerTest {
+    @TempDir
+    Path folder;
+
     private static JsonObject message(String type) {
         JsonObject message = new JsonObject();
         message.addProperty("type", type);
@@ -30,6 +36,33 @@ class SpeechCppWorkerTest {
             assertEquals("dialogue", SpeechCppWorker.text(worker.model(), "task"));
             assertEquals(3200, worker.model().get("frame_samples").getAsInt());
         }
+    }
+
+    @Test
+    void isOnTheGraphicsCardForAllProgramsToSeeAsLongAsItRuns() throws Exception {
+        GraphicsCard card = TestCard.of(folder, "Haru-Versuchsprogramm"), others = TestCard.of(folder, "AI Trader");
+        GraphicsCard.Model haru = new GraphicsCard.Model("haru-4b", "Haru-4B", 7_168, false);
+        Path program = TestCard.program(folder, FakeSpeechWorker.class), file = folder.resolve("haru.gguf");
+        Path log = folder.resolve("protokolle/worker.log");
+
+        SpeechCppWorker.Failure missing = assertThrows(SpeechCppWorker.Failure.class, () -> SpeechCppWorker.start(
+                card, haru, program, file, "gpu", List.of(), log, 30));
+        assertEquals("Die Modelldatei ist nicht brauchbar. (speech.cpp: no such file)", missing.getMessage());
+        assertEquals("kein Modell geladen", others.describe());
+
+        Files.writeString(file, "");
+        try (SpeechCppWorker worker = SpeechCppWorker.start(card, haru, program, file, "gpu",
+                List.of("--max-seconds", "900"), log, 30)) {
+            assertEquals("Haru-4B (7,0 GB), benutzt von Haru-Versuchsprogramm", others.describe());
+            worker.send(message("dialogue"));
+            assertEquals("chunk", SpeechCppWorker.text(worker.next(20, "zu spät"), "type"));
+
+            IOException taken = assertThrows(GraphicsCard.Refused.class, () -> SpeechCppWorker.start(others, haru,
+                    program, file, "gpu", List.of(), log, 30));
+            assertEquals("Haru-4B wird schon benutzt von Haru-Versuchsprogramm.", taken.getMessage());
+        }
+        assertEquals("kein Modell geladen", others.describe());
+        assertEquals("worker " + file + " --device gpu --max-seconds 900", Files.readAllLines(log).getLast());
     }
 
     @Test

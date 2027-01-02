@@ -1,6 +1,7 @@
 package com.aresstack.hermes.haru;
 
 import com.aresstack.hermes.speech.Downloads;
+import com.aresstack.hermes.speech.GraphicsCard;
 import com.aresstack.hermes.speech.HaruVoice;
 import com.aresstack.hermes.speech.LiveConversation;
 import com.aresstack.hermes.speech.LiveLoudspeaker;
@@ -22,6 +23,11 @@ import java.util.Locale;
  */
 public final class HaruProbe {
     private HaruProbe() {
+    }
+
+    /** Haru where it lies on this machine, under the name by which other programs read who has it loaded. */
+    static HaruVoice haru(Path hermes, Downloads downloads) {
+        return new HaruVoice(HaruVoice.place(hermes), downloads, GraphicsCard.ofThisComputer("Haru-Versuchsprogramm"));
     }
 
     public static void main(String[] arguments) throws Exception {
@@ -58,7 +64,7 @@ public final class HaruProbe {
     /** Fetches and checks what is missing and writes a line about it every few seconds. */
     private static boolean load(Path hermes) throws InterruptedException {
         Downloads downloads = new Downloads();
-        HaruVoice haru = new HaruVoice(HaruVoice.place(hermes), downloads);
+        HaruVoice haru = haru(hermes, downloads);
         System.out.println(haru.origin());
         System.out.println("Noch zu laden: " + megabytes(haru.missingBytes()));
         if (haru.installed()) {
@@ -128,7 +134,7 @@ public final class HaruProbe {
 
     /** A conversation with a recording in the microphone's place, in the recording's own pace, played nowhere. */
     private static boolean measure(Path hermes, Path recording, Cards.Preset card) throws Exception {
-        HaruVoice haru = new HaruVoice(HaruVoice.place(hermes), new Downloads());
+        HaruVoice haru = haru(hermes, new Downloads());
         if (!haru.installed()) {
             System.out.println(haru.describe());
             return false;

@@ -17,7 +17,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -51,13 +50,18 @@ class GraphicsCardTest {
     }
 
     private ModelServer whisper(GraphicsCard card) {
-        return TestCard.server(folder, card, "whisper", 4_000, 300);
+        return TestCard.server(folder, card, "whisper", 4_096, 300);
     }
 
     /** A model that serves only the program that started it, as Haru does. */
+    private static final GraphicsCard.Model HARU = new GraphicsCard.Model("haru", "Haru", 7_168, false);
+
+    private Process startHaru(int port) throws IOException {
+        return TestCard.process(folder, "haru", 7_168, 0, port).start();
+    }
+
     private GraphicsCard.Use haru(GraphicsCard card) throws IOException, InterruptedException {
-        return card.use(new GraphicsCard.Model("haru", "Haru", 7_000, false),
-                port -> TestCard.process(folder, "haru", 7_000, 0, port).start());
+        return card.use(HARU, this::startHaru);
     }
 
     private void haruIsLoaded(GraphicsCard.Use haru) throws Exception {
@@ -164,7 +168,7 @@ class GraphicsCardTest {
 
     @Test
     void anUnusedModelMakesRoomAndComesBackWhenThereIsSomeAgain() throws Exception {
-        cardOf(10_000);
+        cardOf(10_240);
         try (Program other = new Program(folder, "Hermes");
              ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
             long process = TestCard.ask(whisper);
@@ -178,7 +182,7 @@ class GraphicsCardTest {
                 until("its users have noticed", () -> !whisper.ready() && other.say("ready whisper").equals("false"));
                 IOException full = assertThrows(GraphicsCard.Refused.class, () -> TestCard.ask(whisper));
                 assertEquals("Auf der Grafikkarte ist kein Platz für Modell whisper: gebraucht werden etwa 4,0 GB, "
-                        + "frei sind 3,0 von 10,0 GB; geladen: Haru (Haru-Probe).", full.getMessage());
+                        + "frei sind 3,0 GB von 10,0 GB; geladen: Haru (Haru-Probe).", full.getMessage());
                 assertEquals(1, TestModel.starts(folder, "whisper").size(), "nobody loads it while Haru speaks");
             }
 
@@ -190,7 +194,7 @@ class GraphicsCardTest {
 
     @Test
     void aModelInUseDoesNotMakeRoom() throws Exception {
-        cardOf(10_000);
+        cardOf(10_240);
         try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
             long process = TestCard.ask(whisper);
             // Somebody speaks all the time.
@@ -204,7 +208,7 @@ class GraphicsCardTest {
                 return null;
             });
             GraphicsCard others = new GraphicsCard(folder.resolve("graphics-card"), "Haru-Probe", ProcessGuard.NONE,
-                    () -> new long[]{10_000, 6_000}, TestCard.IN_USE);
+                    () -> new GraphicsMemory.Use(4L << 30, 10L << 30), TestCard.IN_USE);
 
             GraphicsCard.Refused refused = assertThrows(GraphicsCard.Refused.class, () -> haru(others));
 
@@ -218,7 +222,7 @@ class GraphicsCardTest {
 
     @Test
     void aModelStaysWhileSomebodyIsListenedToAlsoWhenNobodySpeaks() throws Exception {
-        cardOf(10_000);
+        cardOf(10_240);
         try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
             whisper.held(true);
             whisper.ahead();
@@ -238,7 +242,7 @@ class GraphicsCardTest {
 
     @Test
     void aModelThatIsOnlyReadyMakesRoomAtOnceAndTakesNone() throws Exception {
-        cardOf(10_000);
+        cardOf(10_240);
         // Whoever used a model here would keep it for an hour.
         GraphicsCard card = TestCard.of(folder, "AI Trader", Duration.ofHours(1));
         try (ModelServer whisper = whisper(card)) {
@@ -260,9 +264,9 @@ class GraphicsCardTest {
 
     @Test
     void aModelThatIsStillLoadingAheadMakesRoomToo() throws Exception {
-        cardOf(10_000);
+        cardOf(10_240);
         GraphicsCard card = TestCard.of(folder, "AI Trader", Duration.ofHours(1));
-        try (ModelServer whisper = TestCard.server(folder, card, "whisper", 4_000, 4_000)) {
+        try (ModelServer whisper = TestCard.server(folder, card, "whisper", 4_096, 4_000)) {
             whisper.ahead();
             until("it has begun to load", () -> TestModel.starts(folder, "whisper").size() == 1);
             try (GraphicsCard.Use haru = haru(card)) {
@@ -272,6 +276,43 @@ class GraphicsCardTest {
             }
             until("it is back", whisper::ready);
             assertEquals(2, TestModel.starts(folder, "whisper").size());
+        }
+    }
+
+    @Test
+    void whoeverInsistsGetsAModelAlsoWhenThereIsTooLittleRoom() throws Exception {
+        cardOf(6_144);
+        GraphicsCard card = TestCard.of(folder, "Haru-Probe");
+        try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
+            whisper.ahead();
+            until("it is loaded", whisper::ready);
+
+            String shortage = "Auf der Grafikkarte ist kein Platz für Haru: gebraucht werden etwa 7,0 GB, frei sind "
+                    + "2,0 GB von 6,0 GB; geladen: Modell whisper (AI Trader).";
+            assertEquals(shortage, card.shortage(HARU));
+            assertEquals(shortage, assertThrows(GraphicsCard.Refused.class, () -> haru(card)).getMessage());
+            assertTrue(whisper.ready(), "nobody is sent away for nothing");
+
+            try (GraphicsCard.Use haru = card.insist(HARU, this::startHaru)) {
+                assertTrue(haru.alive());
+                until("what nobody uses has gone all the same", () -> !whisper.ready());
+            }
+        }
+    }
+
+    @Test
+    void whatNobodyUsesIsNoShortage() throws Exception {
+        cardOf(10_240);
+        GraphicsCard card = TestCard.of(folder, "Haru-Probe");
+        try (ModelServer whisper = whisper(TestCard.of(folder, "AI Trader"))) {
+            whisper.ahead();
+            until("it is loaded", whisper::ready);
+            assertNull(card.shortage(HARU));
+
+            whisper.held(true);
+            assertEquals("Auf der Grafikkarte ist kein Platz für Haru: gebraucht werden etwa 7,0 GB, frei sind "
+                    + "6,0 GB von 10,0 GB; geladen: Modell whisper (AI Trader).", card.shortage(HARU));
+            assertTrue(whisper.ready(), "asking takes nothing off the card");
         }
     }
 
@@ -335,12 +376,6 @@ class GraphicsCardTest {
             TestCard.ask(whisper); // whoever waits for it tries again all the same
             assertNull(whisper.problem());
         }
-    }
-
-    @Test
-    void readsWhatTheDriversToolSays() {
-        assertArrayEquals(new long[]{16_303, 5_840}, GraphicsCard.NvidiaSmi.parse("16303, 5840\r\n"));
-        assertNull(GraphicsCard.NvidiaSmi.parse("NVIDIA-SMI has failed because it couldn't communicate with the driver."));
     }
 
     @Test

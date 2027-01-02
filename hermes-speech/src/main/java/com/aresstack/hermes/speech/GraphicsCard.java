@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -79,10 +80,14 @@ public final class GraphicsCard {
         }
     }
 
-    /** How full the card is. */
-    interface Gauge {
-        /** @return total and free megabytes, or null when nobody can say */
-        long[] read();
+    /** How much a program needs a model. */
+    private enum Need {
+        /** Not yet: it is to be there when it is needed, in memory that nothing else uses. */
+        AHEAD,
+        /** Now: what nobody is using makes room for it. */
+        NOW,
+        /** Now, and whoever asked for it has been told that there may be too little room. */
+        ANYWAY
     }
 
     private static final Logger LOG = Logger.getLogger(GraphicsCard.class.getName());
@@ -110,7 +115,7 @@ public final class GraphicsCard {
     private final Path folder;
     private final String program;
     private final ProcessGuard guard;
-    private final Gauge gauge;
+    private final Supplier<GraphicsMemory.Use> gauge;
     private final Duration inUse;
 
     /**
@@ -121,10 +126,11 @@ public final class GraphicsCard {
      */
     public static GraphicsCard ofThisComputer(String program) {
         return new GraphicsCard(Path.of(System.getProperty("user.home"), ".hermes", "graphics-card"), program,
-                ProcessGuard.ofThisSystem(), new NvidiaSmi(), IN_USE);
+                ProcessGuard.ofThisSystem(), GraphicsMemory::now, IN_USE);
     }
 
-    GraphicsCard(Path folder, String program, ProcessGuard guard, Gauge gauge, Duration inUse) {
+    /** @param gauge says how full the card is, or null when it cannot tell */
+    GraphicsCard(Path folder, String program, ProcessGuard guard, Supplier<GraphicsMemory.Use> gauge, Duration inUse) {
         this.folder = folder;
         this.program = program;
         this.guard = guard;
@@ -187,7 +193,7 @@ public final class GraphicsCard {
      * @throws Refused when there is no room for the model, or when it can serve one program only and does
      */
     public Use use(Model model, Start start) throws IOException, InterruptedException {
-        return use(model, start, true);
+        return use(model, start, Need.NOW);
     }
 
     /**
@@ -197,14 +203,25 @@ public final class GraphicsCard {
      * @throws Refused also when it would fit only if another model left
      */
     public Use ahead(Model model, Start start) throws IOException, InterruptedException {
-        return use(model, start, false);
+        return use(model, start, Need.AHEAD);
     }
 
-    private Use use(Model model, Start start, boolean now) throws IOException, InterruptedException {
+    /**
+     * As {@link #use}, for somebody who knows that there is too little room ({@link #shortage}) and wants it all the
+     * same: what nobody is using makes room, and when that is not enough the model is loaded nevertheless. The
+     * system then moves memory of other programs off the card, or the model's own program says that it does not fit.
+     *
+     * @throws Refused when the model can serve one program only and does
+     */
+    public Use insist(Model model, Start start) throws IOException, InterruptedException {
+        return use(model, start, Need.ANYWAY);
+    }
+
+    private Use use(Model model, Start start, Need need) throws IOException, InterruptedException {
+        boolean now = need != Need.AHEAD;
         // Long enough for a model that is loading to have taken its memory and for one in use to have come to rest.
         long deadline = System.nanoTime() + inUse.toNanos() * 3 / 2;
         while (true) {
-            Shortage shortage;
             try (MachineLock turn = turn(TURN)) {
                 if (turn == null) {
                     throw new IOException("Ein anderes Programm gibt die Grafikkarte nicht frei (" + folder + ").");
@@ -219,10 +236,14 @@ public final class GraphicsCard {
                     if (joined != null) return joined;
                     forget(loaded.id());
                 }
-                shortage = room(model, now);
-                if (shortage == null) return begin(model, start, now);
+                Room room = room();
+                Shortage shortage = room == null ? null : room.shortage(model, now);
+                if (shortage == null || !now || !shortage.passing() || System.nanoTime() >= deadline) {
+                    if (shortage != null && need != Need.ANYWAY) throw new Refused(shortage.reason());
+                    if (room != null) makeRoom(room, model);
+                    return begin(model, start, now);
+                }
             }
-            if (!now || !shortage.passing() || System.nanoTime() >= deadline) throw new Refused(shortage.reason());
             Thread.sleep(1_000);
         }
     }
@@ -286,41 +307,55 @@ public final class GraphicsCard {
     }
 
     /**
-     * Makes room for the model where that is needed and possible; null when there is enough.
+     * What the card has for another model, in megabytes.
      *
-     * @param now false when nobody is waiting for the model: then no other one has to go
+     * @param idle    the models that nobody is using right now, the longest unused one first
+     * @param used    what the others take that can come to rest as well
+     * @param loading true when a model has not taken all of its memory yet
+     * @param holders who has loaded what, for the user
      */
-    private Shortage room(Model model, boolean now) throws IOException {
-        long[] memory = gauge.read();
-        // Not an NVIDIA card, or nobody to ask: nothing is known against loading it.
+    private record Room(long total, long free, List<Loaded> idle, long used, boolean loading, String holders) {
+        /** Null when there is enough for the model, counting what nobody is using if that may go. */
+        Shortage shortage(Model model, boolean idleMayGo) {
+            long wanted = model.megabytes() - SLACK, possible = free;
+            for (Loaded loaded : idle) possible += loaded.megabytes();
+            if ((idleMayGo ? possible : free) >= wanted) return null;
+            return new Shortage("Auf der Grafikkarte ist kein Platz für " + model.title() + ": gebraucht werden etwa "
+                    + gigabytes(model.megabytes()) + ", frei sind " + gigabytes(Math.max(0, free)) + " von "
+                    + gigabytes(total) + holders + ".", loading || possible + used >= wanted);
+        }
+    }
+
+    /** What there is room for right now; null when nobody can say, e.g. because it is not an NVIDIA card. */
+    private Room room() {
+        GraphicsMemory.Use memory = gauge.get();
         if (memory == null) return null;
-        long free = memory[1];
-        List<Loaded> idle = new ArrayList<>();
-        long used = 0;
+        long free = memory.free() >> 20, used = 0;
         boolean loading = false;
+        List<Loaded> idle = new ArrayList<>();
+        List<String> holders = new ArrayList<>();
         for (Loaded loaded : all()) {
+            holders.add(loaded.title() + " (" + names(loaded.id()) + ")");
             if (loaded.loading()) {
-                // It has not taken all of its memory yet, so what is free now is partly its own.
+                // What is free now is partly its own.
                 free -= loaded.megabytes();
                 loading = true;
             }
+            // One that serves a single program stays for as long as that program has it.
             if (!loaded.shared()) continue;
             if (lastUsed(loaded.id()) > System.currentTimeMillis() - inUse.toMillis()) used += loaded.megabytes();
             else idle.add(loaded);
         }
-        long wanted = model.megabytes() - SLACK;
-        if (free >= wanted) return null;
-        long possible = free + idle.stream().mapToLong(Loaded::megabytes).sum();
-        if (!now || possible < wanted) {
-            // Nobody is sent away for nothing.
-            return new Shortage(String.format(Locale.GERMANY, "Auf der Grafikkarte ist kein Platz für %s: gebraucht "
-                            + "werden etwa %.1f GB, frei sind %.1f von %.1f GB%s.", model.title(),
-                    model.megabytes() / 1000.0, Math.max(0, free) / 1000.0, memory[0] / 1000.0, holders()),
-                    loading || possible + used >= wanted);
-        }
         idle.sort(Comparator.comparingLong(loaded -> lastUsed(loaded.id())));
-        for (Loaded loaded : idle) {
-            if (free >= wanted) break;
+        return new Room(memory.total() >> 20, free, idle, used, loading,
+                holders.isEmpty() ? "" : "; geladen: " + String.join(", ", holders));
+    }
+
+    /** Takes as many models as needed off the card that nobody is using. */
+    private void makeRoom(Room room, Model model) throws IOException {
+        long free = room.free();
+        for (Loaded loaded : room.idle()) {
+            if (free >= model.megabytes() - SLACK) return;
             LOG.info(loaded.title() + " macht auf der Grafikkarte Platz für " + model.title());
             // Its users are to know that it did not crash.
             Files.writeString(folder.resolve(loaded.id() + MADE_ROOM), Long.toString(loaded.pid()));
@@ -328,7 +363,22 @@ public final class GraphicsCard {
             forget(loaded.id());
             free += loaded.megabytes();
         }
-        return null;
+    }
+
+    /**
+     * Why there is too little room for a model right now, also when everything went that nobody is using, in the
+     * user's language; null when there is enough, when the model is loaded already, or when nobody can say.
+     */
+    public String shortage(Model model) {
+        Loaded loaded = read(model.id());
+        if (loaded != null && loaded.process().isPresent()) return null;
+        Room room = room();
+        Shortage shortage = room == null ? null : room.shortage(model, true);
+        return shortage == null ? null : shortage.reason();
+    }
+
+    private static String gigabytes(long megabytes) {
+        return GraphicsMemory.gigabytes(megabytes << 20);
     }
 
     /**
@@ -354,12 +404,6 @@ public final class GraphicsCard {
         if (ends.isEmpty()) return false;
         CompletableFuture.anyOf(ends.toArray(CompletableFuture[]::new)).thenRunAsync(told, ASIDE);
         return true;
-    }
-
-    private String holders() {
-        List<String> names = new ArrayList<>();
-        for (Loaded loaded : all()) names.add(loaded.title() + " (" + names(loaded.id()) + ")");
-        return names.isEmpty() ? "" : "; geladen: " + String.join(", ", names);
     }
 
     /**
@@ -542,15 +586,15 @@ public final class GraphicsCard {
     /** How full the card is, which models lie on it and who uses them, in the user's language. */
     public String describe() {
         StringBuilder text = new StringBuilder();
-        long[] memory = gauge.read();
+        GraphicsMemory.Use memory = gauge.get();
         if (memory != null) {
-            text.append(String.format(Locale.GERMANY, "%.1f von %.1f GB belegt", (memory[0] - memory[1]) / 1000.0,
-                    memory[0] / 1000.0));
+            text.append(GraphicsMemory.gigabytes(memory.used())).append(" von ")
+                    .append(GraphicsMemory.gigabytes(memory.total())).append(" belegt");
         }
         for (Loaded loaded : all()) {
             if (loaded.process().isEmpty()) continue;
-            text.append(text.isEmpty() ? "" : "; ").append(String.format(Locale.GERMANY, "%s (%.1f GB), benutzt von %s",
-                    loaded.title(), loaded.megabytes() / 1000.0, names(loaded.id())));
+            text.append(text.isEmpty() ? "" : "; ").append(loaded.title()).append(" (")
+                    .append(gigabytes(loaded.megabytes())).append("), benutzt von ").append(names(loaded.id()));
         }
         return text.isEmpty() ? "kein Modell geladen" : text.toString();
     }
@@ -690,36 +734,6 @@ public final class GraphicsCard {
                 if (hold != null) hold.close();
                 if (interrupted) Thread.currentThread().interrupt();
             }
-        }
-    }
-
-    /** Asks NVIDIA's own tool, which comes with the driver. */
-    static final class NvidiaSmi implements Gauge {
-        private static final Duration PATIENCE = Duration.ofSeconds(5);
-
-        @Override
-        public long[] read() {
-            Process process = null;
-            try {
-                process = new ProcessBuilder("nvidia-smi", "--query-gpu=memory.total,memory.free",
-                        "--format=csv,noheader,nounits").redirectErrorStream(true).start();
-                process.getOutputStream().close();
-                if (!process.waitFor(PATIENCE.toMillis(), TimeUnit.MILLISECONDS) || process.exitValue() != 0) return null;
-                return parse(new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
-            } catch (IOException noSuchTool) {
-                return null;
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return null;
-            } finally {
-                if (process != null) process.destroyForcibly();
-            }
-        }
-
-        /** The first card's line: {@code 16303, 5840}. */
-        static long[] parse(String lines) {
-            Matcher line = Pattern.compile("^\\s*(\\d+)\\s*,\\s*(\\d+)\\s*$", Pattern.MULTILINE).matcher(lines);
-            return line.find() ? new long[]{Long.parseLong(line.group(1)), Long.parseLong(line.group(2))} : null;
         }
     }
 }
