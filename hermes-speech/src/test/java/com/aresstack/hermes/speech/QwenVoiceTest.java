@@ -169,4 +169,18 @@ class QwenVoiceTest {
         small.close();
         large.close();
     }
+
+    @Test
+    void pythonIsOnlyTakenWhereThePropertyAsksForIt() {
+        Speech.Settings settings = Speech.Settings.usual(home);
+        try (Generator usual = Speech.qwen(settings, downloads, TestCard.of(home, "Test"))) {
+            assertEquals(QwenVoice.class, usual.getClass());
+        }
+        System.setProperty(QwenPythonVoice.ENGINE_PROPERTY, "python");
+        try (Generator former = Speech.qwen(settings, downloads, TestCard.of(home, "Test"))) {
+            assertEquals(QwenPythonVoice.class, former.getClass());
+        } finally {
+            System.clearProperty(QwenPythonVoice.ENGINE_PROPERTY);
+        }
+    }
 }

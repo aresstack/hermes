@@ -152,6 +152,23 @@ class LocalServicesTest {
     }
 
     @Test
+    void qwenWithPythonIsOnlyThereOnceRuntimeAndWholeModelAre() throws Exception {
+        QwenPythonVoice qwen = new QwenPythonVoice(folder, "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "de", new Downloads(),
+                TestCard.of(folder, "Test"));
+
+        assertFalse(qwen.installed());
+        assertFalse(qwen.ready());
+        assertEquals("etwa 3 GB", qwen.offer().graphicsMemory());
+        assertEquals("Serena", Generator.speaker(qwen, null));
+        assertEquals("Ono_Anna", Generator.speaker(qwen, "ono_anna"));
+        assertThrows(IllegalArgumentException.class, () -> Generator.speaker(qwen, "Thomas"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new QwenPythonVoice(folder, "../../etwas", "de", new Downloads(), TestCard.of(folder, "Test")));
+        assertEquals("nicht auf dem Rechner", qwen.describe());
+        qwen.close();
+    }
+
+    @Test
     void orpheusIsNotThereWithoutItsDecoderAndWithoutOllama() {
         OrpheusVoice orpheus = new OrpheusVoice(folder, origin, "hf.co/someone/Orpheus-Q8_0-GGUF", new Downloads());
 

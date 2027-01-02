@@ -88,7 +88,7 @@ public final class Speech implements AutoCloseable {
         // a caller names one that is on the machine.
         voices = new Voices(home, voice, downloads, pronunciation)
                 .with(new OrpheusVoice(home, settings.ollamaUrl(), settings.orpheusModel(), downloads))
-                .with(new QwenVoice(home, settings.qwenModel(), settings.language(), downloads, card));
+                .with(qwen(settings, downloads, card));
         boolean onGraphicsCard = "gpu".equals(settings.whisperEngine());
         gpu = onGraphicsCard ? new GpuWhisper(home, settings.whisperModel(), settings.language(), downloads, card)
                 : null;
@@ -98,6 +98,14 @@ public final class Speech implements AutoCloseable {
                 settings.microphone(), gpu);
         // The ear knows what the voices are saying, so it can listen while they speak and tell the user from them.
         ear.hears(voices.own());
+    }
+
+    /** Qwen on speech.cpp, or with Python where the property asks for the former way. */
+    @SuppressWarnings("deprecation")
+    static Generator qwen(Settings settings, Downloads downloads, GraphicsCard card) {
+        return "python".equalsIgnoreCase(System.getProperty(QwenPythonVoice.ENGINE_PROPERTY, ""))
+                ? new QwenPythonVoice(settings.home(), settings.qwenModel(), settings.language(), downloads, card)
+                : new QwenVoice(settings.home(), settings.qwenModel(), settings.language(), downloads, card);
     }
 
     /** Ear and voice in Hermes's usual place with its usual settings. */

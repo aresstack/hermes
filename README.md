@@ -218,7 +218,9 @@ also speak German; the German Orpheus speakers are German.
 **State: untested on a real machine.** The parts that need no model are covered by tests (who speaks when, the
 token layout of Orpheus, the calls to Ollama and Hugging Face, the door). That Ollama hands out Orpheus' sound
 tokens as text, that the SNAC decoder file loads in ONNX Runtime 1.17, how Qwen sounds in German on speech.cpp
-and what the two cost in graphics memory and time to the first sound beside Whisper is still to be measured.
+and what the two cost in graphics memory and time to the first sound beside Whisper is still to be measured. Until
+then the former way of Qwen, a Python server with PyTorch, is still in the library; the JVM argument
+`-Dhermes.qwen.engine=python` takes it, and nothing offers it.
 
 ## A voice that listens while it speaks: Haru (trial)
 
