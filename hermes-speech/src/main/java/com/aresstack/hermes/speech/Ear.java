@@ -31,8 +31,18 @@ import java.util.Locale;
  * being set up or when it fails.
  */
 public final class Ear {
-    /** @param text what was said, empty when nobody spoke; @param note anything the caller should know besides */
-    public record Heard(String text, double seconds, String model, String note) {
+    /**
+     * @param text              what was said, empty when nobody spoke
+     * @param note              anything the caller should know besides
+     * @param waitedMillis      the pause after the user's last word that ended the turn: it passes before
+     *                          anything can be recognised and is part of every answer's wait
+     * @param recognitionMillis how long the recognition of the finished turn took
+     */
+    public record Heard(String text, double seconds, String model, String note, int waitedMillis,
+                        int recognitionMillis) {
+        Heard(String text, double seconds, String model, String note) {
+            this(text, seconds, model, note, 0, 0);
+        }
     }
 
     static final int RATE = 16000;
@@ -148,6 +158,8 @@ public final class Ear {
         }
     }
 
+    /** Takes the loudspeakers' own sound out of every frame before anything listens to it. */
+    private final EchoCanceller echo = new EchoCanceller(RATE, PlayedSound.LOUDSPEAKERS);
     /** Ends the recording that is running, for {@link #stop}; null while the microphone is closed. */
     private volatile Runnable hearing;
     /** What Hermes itself is saying meanwhile; an ear that is never told hears only the user. */
@@ -219,13 +231,14 @@ public final class Ear {
         double seconds;
         try (OpenListening listening = new OpenListening(gate, take, own, onGraphicsCard ? gpu::transcribe : null,
                 whole, soFar, interrupting, LIVE_REST_MILLIS, () -> muted)) {
-            seconds = capture(device, take, () -> muted, level -> listening.accept(level, 20)).length
+            seconds = capture(device, take, () -> muted, echo, level -> listening.accept(level, 20)).length
                     / (double) RATE;
             listening.close();
             if (!onGraphicsCard && gpu != null) note[0] = ("Auf dem Prozessor erkannt, deshalb kein Unterbrechen: "
                     + gpu.describe() + ". " + note[0]).strip();
             return new Heard(listening.text(), seconds, name[0],
-                    listening.text().isEmpty() && note[0].isEmpty() ? listening.note() : note[0]);
+                    listening.text().isEmpty() && note[0].isEmpty() ? listening.note() : note[0],
+                    gate.silentMillis(), listening.recognitionMillis());
         } finally {
             hearing = null;
         }
@@ -276,7 +289,7 @@ public final class Ear {
         LiveText live = soFar != null && onGraphicsCard
                 ? new LiveText(take::soFar, gate::started, gpu::transcribe, soFar, LIVE_REST_MILLIS) : null;
         try {
-            audio = record(gate, device, take, () -> {
+            audio = record(gate, device, take, echo, () -> {
                 boolean now = muted;
                 if (now) wasMuted[0] = true;
                 return now;
@@ -300,9 +313,11 @@ public final class Ear {
                     String.join("; ", microphones())));
         }
         String note = "";
+        long recognising = System.nanoTime();
         if (onGraphicsCard) {
             try {
-                return new Heard(gpu.transcribe(audio), seconds, gpu.describe(), "");
+                return new Heard(gpu.transcribe(audio), seconds, gpu.describe(), "",
+                        gate.silentMillis(), millisSince(recognising));
             } catch (IOException failed) {
                 // The answer is recorded; recognise it on the processor rather than lose it.
                 note = "Erkennung auf der Grafikkarte fehlgeschlagen (" + failed.getMessage()
@@ -317,7 +332,11 @@ public final class Ear {
         if (!installed()) {
             note += "Ersatzmodell " + name + "; " + label() + ": " + downloads.describe(label()) + ".";
         }
-        return new Heard(text, seconds, name, note.strip());
+        return new Heard(text, seconds, name, note.strip(), gate.silentMillis(), millisSince(recognising));
+    }
+
+    private static int millisSince(long nanos) {
+        return (int) ((System.nanoTime() - nanos) / 1_000_000);
     }
 
     /**
@@ -367,10 +386,10 @@ public final class Ear {
         boolean more(double level) throws Exception;
     }
 
-    private static float[] record(SpeechGate gate, Mixer.Info device, Take take,
+    private static float[] record(SpeechGate gate, Mixer.Info device, Take take, EchoCanceller echo,
                                   java.util.function.BooleanSupplier muted) throws LineUnavailableException {
         try {
-            return capture(device, take, muted, level -> gate.accept(level, 20) == SpeechGate.Verdict.CONTINUE);
+            return capture(device, take, muted, echo, level -> gate.accept(level, 20) == SpeechGate.Verdict.CONTINUE);
         } catch (LineUnavailableException | RuntimeException failed) {
             throw failed;
         } catch (Exception impossible) {
@@ -386,16 +405,16 @@ public final class Ear {
     }
 
     private static float[] capture(Mixer.Info device, Take take, java.util.function.BooleanSupplier muted,
-                                   Frames frames) throws Exception {
+                                   EchoCanceller echo, Frames frames) throws Exception {
         try {
-            return captured(device, take, muted, frames);
+            return captured(device, take, muted, echo, frames);
         } catch (Thrown thrown) {
             throw (Exception) thrown.getCause();
         }
     }
 
     private static float[] captured(Mixer.Info device, Take take, java.util.function.BooleanSupplier muted,
-                                    Frames frames) throws LineUnavailableException {
+                                    EchoCanceller echo, Frames frames) throws LineUnavailableException {
         LineUnavailableException last = null;
         for (float rate : CAPTURE_RATES) {
             AudioFormat format = new AudioFormat(rate, 16, 1, true, false);
@@ -410,7 +429,8 @@ public final class Ear {
                 line.start();
                 int frameSamples = Math.round(rate / 50); // 20 ms
                 byte[] frame = new byte[frameSamples * 2];
-                take.begin(rate);
+                float[] raw = new float[frameSamples];
+                take.begin(RATE);
                 boolean more = true;
                 while (more) {
                     int read = 0;
@@ -420,16 +440,21 @@ public final class Ear {
                         read += got;
                     }
                     if (read < frame.length) break;
-                    double energy = 0;
-                    // A muted frame is read from the line and dropped: none of it reaches the recording.
+                    // A muted frame is read from the line and dropped: none of it reaches the recording. The
+                    // cancellation still sees it, so its picture of the room stays whole.
                     boolean deaf = muted.getAsBoolean();
-                    for (int i = 0; !deaf && i < frameSamples; i++) {
-                        float value = (short) ((frame[2 * i] & 0xff) | (frame[2 * i + 1] << 8)) / 32768f;
-                        take.add(value);
-                        energy += value * value;
+                    for (int i = 0; i < frameSamples; i++) {
+                        raw[i] = (short) ((frame[2 * i] & 0xff) | (frame[2 * i + 1] << 8)) / 32768f;
+                    }
+                    // The loudspeakers' own sound is taken out before anything listens to the frame (B3).
+                    float[] cleaned = echo.clean(resample(raw, rate), System.nanoTime());
+                    double energy = 0;
+                    for (int i = 0; !deaf && i < cleaned.length; i++) {
+                        take.add(cleaned[i]);
+                        energy += cleaned[i] * cleaned[i];
                     }
                     try {
-                        more = frames.more(Math.sqrt(energy / frameSamples));
+                        more = frames.more(Math.sqrt(energy / Math.max(1, cleaned.length)));
                     } catch (Exception thrown) {
                         throw new Thrown(thrown);
                     }

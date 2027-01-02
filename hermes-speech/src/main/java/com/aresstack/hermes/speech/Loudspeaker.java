@@ -90,6 +90,7 @@ final class Loudspeaker {
 
     static void play(byte[] wav) throws Exception {
         int stops = STOPS.get();
+        reportPlayed(wav);
         String chosen = System.getProperty(DEVICE_PROPERTY, "").strip();
         if (WINMM != null && !chosen.isEmpty() && playOnDevice(wav, stops, chosen)) return;
         if (STOPS.get() != stops) return;
@@ -249,6 +250,8 @@ final class Loudspeaker {
      */
     static void stop() {
         STOPS.incrementAndGet();
+        // The echo cancellation must not expect sound that will never reach the room.
+        PlayedSound.LOUDSPEAKERS.silenced(System.nanoTime());
         if (WINMM != null) {
             long asked = System.nanoTime();
             try {
@@ -321,6 +324,28 @@ final class Loudspeaker {
 
     private static short sample(byte[] wav, int index) {
         return (short) ((wav[44 + 2 * index] & 0xff) | (wav[45 + 2 * index] << 8));
+    }
+
+    /**
+     * Tells the echo cancellation what is about to play, so the microphone can be cleaned of it; see
+     * {@link PlayedSound}. Windows takes a moment before the first sample sounds, which the cancellation's
+     * filter absorbs like any device delay.
+     */
+    private static void reportPlayed(byte[] wav) {
+        int rate = sampleRate(wav);
+        int samples = (wav.length - 44) / 2;
+        if (rate < 8000 || rate > 192000 || samples <= 0) return;
+        float[] sound = new float[samples];
+        for (int i = 0; i < samples; i++) sound[i] = sample(wav, i) / 32768f;
+        PlayedSound.Clip clip = PlayedSound.LOUDSPEAKERS.begins(rate, System.nanoTime());
+        clip.add(sound);
+        clip.ends(System.nanoTime());
+    }
+
+    /** The sample rate of a 16-bit PCM WAV with the usual header; -1 when that cannot be told. */
+    static int sampleRate(byte[] wav) {
+        if (wav.length < 44 || wav[0] != 'R' || wav[8] != 'W') return -1;
+        return (wav[24] & 0xff) | (wav[25] & 0xff) << 8 | (wav[26] & 0xff) << 16 | (wav[27] & 0xff) << 24;
     }
 
     /** A short tone that tells the user the microphone is open now. */

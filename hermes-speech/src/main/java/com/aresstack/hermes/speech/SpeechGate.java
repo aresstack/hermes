@@ -62,6 +62,11 @@ final class SpeechGate {
         return started;
     }
 
+    /** The silence that has followed the speech so far: what the gate waited before calling the turn over. */
+    int silentMillis() {
+        return started ? silent : 0;
+    }
+
     /** The loudest frame so far and the level a frame had to exceed: why nothing counted as speech. */
     double loudest() {
         return loudest;

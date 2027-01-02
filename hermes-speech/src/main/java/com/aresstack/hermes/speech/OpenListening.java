@@ -43,6 +43,7 @@ final class OpenListening implements AutoCloseable {
     private boolean shownSomething;
     private String text = "";
     private String note = "";
+    private volatile int recognitionMillis;
 
     /**
      * @param fast         reads the recording while it grows, or null when no recogniser is fast enough
@@ -227,7 +228,9 @@ final class OpenListening implements AutoCloseable {
         }
         String said = own.lately();
         boolean ownInIt = gate.overOwnVoice() || own.spokeLately();
+        long recognising = System.nanoTime();
         String heard = LiveText.shown(whole.recognise(take.soFar()));
+        recognitionMillis = (int) ((System.nanoTime() - recognising) / 1_000_000);
         if (ownInIt) {
             String all = heard;
             heard = Interruption.echo(all, said) ? "" : Interruption.withoutOwn(all, said);
@@ -261,6 +264,11 @@ final class OpenListening implements AutoCloseable {
     /** Why nothing was heard, when nothing was. */
     String note() {
         return note;
+    }
+
+    /** How long the recognition of the finished turn took. */
+    int recognitionMillis() {
+        return recognitionMillis;
     }
 
     /** Ends the readings and waits for one that is running, so nothing is told after this returns. */
