@@ -79,9 +79,10 @@ the public address.
   `com.aresstack.enterpriseai.speech`, taken over unchanged). That phonemizer only approximates Piper's
   pronunciation; in a listening test single words were not understood.
 
-  `VOICE_ENGINE=chatterbox` speaks with the lifelike Chatterbox Multilingual voice on the graphics card instead
-  (set up with `tools/install-chatterbox.ps1`). It computes more slowly than it speaks (about 1.35 s per second of
-  speech on an RTX 5080), so it is not suited to a live conversation.
+  **Experimental, may be removed again:** `VOICE_ENGINE=chatterbox` speaks with the lifelike Chatterbox
+  Multilingual voice on the graphics card instead (set up with `tools/install-chatterbox.ps1`, needs Python). It
+  computes more slowly than it speaks (about 1.35 s per second of speech on an RTX 5080), so it is not suited to a
+  live conversation. No program offers it.
 - **Recognition:** Whisper `large-v3` on the NVIDIA graphics card, through the CUDA build of
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Hermes starts whisper.cpp's server on a loopback port and
   keeps the model in graphics memory (about 3 GB). Measured on an RTX 5080 (24.12.2026): 0.56 s for a recording of
@@ -148,10 +149,10 @@ Add a site with a managed application, as for Argos:
 | `SECURITY_MODE` | `central-oauth` |
 | Health path | `/health` |
 
-Optional: `VOICE` (Piper voice id of the usual voice; callers may name others per utterance), `VOICE_ENGINE` (`piper`, default, or `chatterbox`), `VOICE_REFERENCE` (a Speech generators: `OLLAMA_URL` (default `http://127.0.0.1:11434`, must be on this computer), `ORPHEUS_MODEL` (Orpheus' name in Ollama, default `hf.co/freddyaboulton/3b-de-ft-research_release-Q4_K_M-GGUF`; `hf.co/lex-au/Orpheus-3b-German-FT-Q8_0.gguf` is the larger one), `QWEN_MODEL` (default `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`; `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` is the smaller one).
+Optional: `VOICE` (Piper voice id of the usual voice; callers may name others per utterance), `VOICE_ENGINE` (`piper`, default, or the experimental `chatterbox`), `VOICE_REFERENCE` (a
 recording whose speaker Chatterbox imitates), `WHISPER_ENGINE` (`gpu`, default, or `java`), `WHISPER_MODEL` (default
 `large-v3` on the graphics card, `small` on the processor), `LANGUAGE` (default `de`), `MICROPHONE` (part of a microphone's name; default is the Windows default device, `status` lists the names),
-`HERMES_HOME` (default `~/.hermes`).
+`HERMES_HOME` (default `~/.hermes`). Speech generators: `OLLAMA_URL` (default `http://127.0.0.1:11434`, must be on this computer), `ORPHEUS_MODEL` (Orpheus' name in Ollama, default `hf.co/freddyaboulton/3b-de-ft-research_release-Q4_K_M-GGUF`; `hf.co/lex-au/Orpheus-3b-German-FT-Q8_0.gguf` is the larger one), `QWEN_MODEL` (default `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`; `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` is the smaller one).
 
 Hermes must run in your own desktop session (the webserver you start yourself does that): a Windows service account
 has no desktop to photograph, no microphone and no loudspeakers.
