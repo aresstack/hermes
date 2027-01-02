@@ -8,12 +8,11 @@ import javax.sound.sampled.Mixer;
 import javax.sound.sampled.TargetDataLine;
 import java.io.IOException;
 import java.util.ArrayDeque;
-import java.util.function.UnaryOperator;
 
 /**
  * The microphone as a running sound for a {@link ConversationVoice}: open from {@link #open} until {@link #close},
- * and not a moment longer. It gives the sound at the rate the voice takes, whatever the device itself gives, in
- * pieces of 20 ms that pass through a cleaner first when there is one, e.g. the echo cancellation.
+ * and not a moment longer. It gives the sound at the rate the voice takes, whatever the device itself gives, and
+ * with the loudspeakers' own sound taken out ({@link EchoCanceller}), as everything that listens gets it.
  */
 public final class LiveMicrophone implements LiveConversation.Source {
     /** The voice's own rate is asked for first; the others are brought to it. */
@@ -21,11 +20,16 @@ public final class LiveMicrophone implements LiveConversation.Source {
     /** Sound kept for a reader that has fallen behind; older sound is dropped so the memory stays small. */
     private static final int KEPT_SECONDS = 10;
 
+    /** Takes each piece of 20 ms, with the moment its last sample was captured, and returns as many samples. */
+    interface Cleaner {
+        float[] clean(float[] piece, long nanos);
+    }
+
     private final TargetDataLine line;
     private final String name;
     private final float deviceRate;
     private final int rate;
-    private final UnaryOperator<float[]> cleaner;
+    private final Cleaner cleaner;
     private final ArrayDeque<float[]> blocks = new ArrayDeque<>();
     private int offset;
     private int available;
@@ -35,13 +39,14 @@ public final class LiveMicrophone implements LiveConversation.Source {
     /**
      * Opens the microphone and begins to take its sound.
      *
-     * @param wanted  part of the microphone's name; null for the system's default
-     * @param rate    the samples per second the voice takes
-     * @param cleaner takes each piece of 20 ms at that rate and returns as many samples; null for none
+     * @param wanted part of the microphone's name; null for the system's default
+     * @param rate   the samples per second the voice takes
      * @throws LineUnavailableException when there is no such microphone or it cannot be opened
      */
-    public static LiveMicrophone open(String wanted, int rate, UnaryOperator<float[]> cleaner)
-            throws LineUnavailableException {
+    public static LiveMicrophone open(String wanted, int rate) throws LineUnavailableException {
+        // What the library itself plays is taken out of what the microphone hears.
+        EchoCanceller echo = new EchoCanceller(rate, PlayedSound.LOUDSPEAKERS);
+        Cleaner cleaner = echo::clean;
         Mixer.Info device = Ear.device(wanted);
         float[] rates = new float[OTHER_RATES.length + 1];
         rates[0] = rate;
@@ -70,8 +75,7 @@ public final class LiveMicrophone implements LiveConversation.Source {
         throw last != null ? last : new LineUnavailableException("Kein Mikrofon gefunden.");
     }
 
-    private LiveMicrophone(TargetDataLine line, String name, float deviceRate, int rate,
-                           UnaryOperator<float[]> cleaner) {
+    private LiveMicrophone(TargetDataLine line, String name, float deviceRate, int rate, Cleaner cleaner) {
         this.line = line;
         this.name = name;
         this.deviceRate = deviceRate;
@@ -87,13 +91,15 @@ public final class LiveMicrophone implements LiveConversation.Source {
         return name + ", " + Math.round(deviceRate) + " Hz";
     }
 
+    @Override
+    public String toString() {
+        return describe();
+    }
+
     private void capture() {
         int deviceSamples = Math.round(deviceRate / 50); // 20 ms
         byte[] raw = new byte[deviceSamples * 2];
-        Resampler resampler = Math.abs(deviceRate - rate) < 1f ? null : new Resampler(deviceRate, rate);
-        int pieceSamples = rate / 50;
-        float[] piece = new float[pieceSamples];
-        int filled = 0;
+        Pieces pieces = new Pieces(deviceRate, rate, cleaner);
         try {
             while (!closed) {
                 int read = 0;
@@ -108,25 +114,54 @@ public final class LiveMicrophone implements LiveConversation.Source {
                 for (int i = 0; i < deviceSamples; i++) {
                     block[i] = (short) ((raw[2 * i] & 0xff) | (raw[2 * i + 1] << 8)) / 32768f;
                 }
-                if (resampler != null) block = resampler.next(block);
-                // Pieces of exactly 20 ms at the voice's rate, which is what a cleaner works on.
-                for (int i = 0; i < block.length; ) {
-                    int take = Math.min(block.length - i, pieceSamples - filled);
-                    System.arraycopy(block, i, piece, filled, take);
-                    filled += take;
-                    i += take;
-                    if (filled == pieceSamples) {
-                        float[] clean = cleaner == null ? piece.clone() : cleaner.apply(piece.clone());
-                        offer(clean);
-                        filled = 0;
-                    }
-                }
+                for (float[] piece : pieces.next(block, System.nanoTime())) offer(piece);
             }
         } catch (IOException | RuntimeException failed) {
             if (!closed) problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
         }
         synchronized (blocks) {
             blocks.notifyAll();
+        }
+    }
+
+    /**
+     * Brings the device's blocks to the voice's rate and cuts them into pieces of exactly 20 ms, which is what
+     * the cleaner works on.
+     */
+    static final class Pieces {
+        private final Resampler resampler;
+        private final int rate;
+        private final Cleaner cleaner;
+        private final float[] piece;
+        private int filled;
+
+        Pieces(float deviceRate, int rate, Cleaner cleaner) {
+            this.resampler = Math.abs(deviceRate - rate) < 1f ? null : new Resampler(deviceRate, rate);
+            this.rate = rate;
+            this.cleaner = cleaner;
+            this.piece = new float[rate / 50];
+        }
+
+        /**
+         * @param nanos the moment the block's last sample was captured
+         * @return the pieces the block completed, cleaned
+         */
+        java.util.List<float[]> next(float[] block, long nanos) {
+            if (resampler != null) block = resampler.next(block);
+            java.util.List<float[]> done = new java.util.ArrayList<>();
+            for (int i = 0; i < block.length; ) {
+                int take = Math.min(block.length - i, piece.length - filled);
+                System.arraycopy(block, i, piece, filled, take);
+                filled += take;
+                i += take;
+                if (filled == piece.length) {
+                    // The piece ended that many samples before the block did.
+                    long ended = nanos - (block.length - i) * 1_000_000_000L / rate;
+                    done.add(cleaner == null ? piece.clone() : cleaner.clean(piece.clone(), ended));
+                    filled = 0;
+                }
+            }
+            return done;
         }
     }
 

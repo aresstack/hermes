@@ -113,6 +113,16 @@ public final class LiveConversation {
             for (Said one : said) text.append(one.text());
             return text.toString().strip();
         }
+
+        /** The user's side as a WAV file. */
+        public byte[] userWav() {
+            return Wav.encode(user, rate);
+        }
+
+        /** The voice's side as a WAV file, as long as the user's and in time with it. */
+        public byte[] voiceWav() {
+            return Wav.encode(voice, rate);
+        }
     }
 
     /** A sound below this level counts as silence when the first audible sound is looked for: -46 dB. */
@@ -245,6 +255,49 @@ public final class LiveConversation {
         };
     }
 
+    /**
+     * A WAV file as the source, see {@link #recording(float[], boolean, int)}: its channels mixed into one and
+     * brought to the voice's rate.
+     *
+     * @throws IOException when the file is no sound Java can read
+     */
+    public static Source recording(java.nio.file.Path wav, boolean paced, int rate) throws IOException {
+        return recording(samples(wav, rate), paced, rate);
+    }
+
+    /** The samples of a WAV file, its channels mixed into one, at the given rate. */
+    public static float[] samples(java.nio.file.Path wav, int rate) throws IOException {
+        try (javax.sound.sampled.AudioInputStream audio = javax.sound.sampled.AudioSystem.getAudioInputStream(wav.toFile())) {
+            javax.sound.sampled.AudioFormat format = audio.getFormat();
+            if (format.getEncoding() != javax.sound.sampled.AudioFormat.Encoding.PCM_SIGNED
+                    || format.getSampleSizeInBits() != 16 || format.isBigEndian()) {
+                throw new IOException("Die Aufnahme muss eine WAV-Datei mit 16 Bit sein: " + wav.getFileName());
+            }
+            byte[] bytes = audio.readAllBytes();
+            int channels = format.getChannels();
+            float[] mono = new float[bytes.length / 2 / channels];
+            for (int i = 0; i < mono.length; i++) {
+                float sum = 0;
+                for (int c = 0; c < channels; c++) {
+                    int at = 2 * (i * channels + c);
+                    sum += (short) ((bytes[at] & 0xff) | (bytes[at + 1] << 8)) / 32768f;
+                }
+                mono[i] = sum / channels;
+            }
+            if (Math.abs(format.getSampleRate() - rate) < 1f) return mono;
+            Resampler resampler = new Resampler(format.getSampleRate(), rate);
+            float[] first = resampler.next(mono);
+            // What the last samples still need from beyond the end is silence.
+            float[] rest = resampler.next(new float[(int) format.getSampleRate() / 10]);
+            int length = (int) Math.round(mono.length * (double) rate / format.getSampleRate());
+            float[] all = Arrays.copyOf(first, length);
+            System.arraycopy(rest, 0, all, first.length, Math.max(0, Math.min(rest.length, length - first.length)));
+            return all;
+        } catch (javax.sound.sampled.UnsupportedAudioFileException unreadable) {
+            throw new IOException("Die Aufnahme ist keine WAV-Datei, die sich lesen lässt: " + wav.getFileName());
+        }
+    }
+
     /** A sink that plays nothing, for a run whose sound is only kept. */
     public static Sink silent() {
         return new Sink() {
@@ -259,6 +312,11 @@ public final class LiveConversation {
 
             @Override
             public void close() {
+            }
+
+            @Override
+            public String toString() {
+                return "keine, der Ton wird nur aufgenommen";
             }
         };
     }

@@ -25,6 +25,9 @@ import java.util.List;
  *
  * <p>A frame that comes a little late must still find sound playing, so a short silence goes ahead of the first
  * frame and of every frame that finds the device run dry; such a moment counts as a gap.</p>
+ *
+ * <p>What it plays is reported to {@link PlayedSound}, so that the echo cancellation can take it out of the
+ * microphone.</p>
  */
 public final class LiveLoudspeaker implements LiveConversation.Sink {
     /** The silence that goes ahead: what a frame may come late without a gap, and what the voice is heard later. */
@@ -45,6 +48,8 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
 
     private final Line line;
     private final int rate;
+    private final PlayedSound played;
+    private PlayedSound.Clip clip;
     private boolean begun;
     private int gaps;
     private boolean closed;
@@ -56,12 +61,14 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
      */
     public static LiveLoudspeaker open(int rate) throws IOException {
         boolean windows = System.getProperty("os.name", "").startsWith("Windows");
-        return new LiveLoudspeaker(windows ? new WaveOut(rate) : new JavaSound(rate), rate);
+        return new LiveLoudspeaker(windows ? new WaveOut(rate) : new JavaSound(rate), rate,
+                PlayedSound.LOUDSPEAKERS);
     }
 
-    LiveLoudspeaker(Line line, int rate) {
+    LiveLoudspeaker(Line line, int rate, PlayedSound played) {
         this.line = line;
         this.rate = rate;
+        this.played = played;
     }
 
     /** Which device plays, for the user. */
@@ -70,11 +77,22 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
     }
 
     @Override
+    public String toString() {
+        return describe();
+    }
+
+    @Override
     public synchronized void play(float[] frame) throws IOException {
         if (closed) return;
         if (line.dry()) {
             if (begun) gaps++;
-            line.write(new byte[rate * CUSHION_MILLIS / 1000 * 2]);
+            // The device begins anew, so what follows has a clock of its own for whoever subtracts it.
+            long now = System.nanoTime();
+            if (clip != null) clip.ends(now);
+            clip = played.begins(rate, now);
+            float[] cushion = new float[rate * CUSHION_MILLIS / 1000];
+            line.write(new byte[cushion.length * 2]);
+            clip.add(cushion);
         }
         begun = true;
         ByteBuffer pcm = ByteBuffer.allocate(frame.length * 2).order(ByteOrder.LITTLE_ENDIAN);
@@ -82,6 +100,7 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
             pcm.putShort((short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sample * 32767f))));
         }
         line.write(pcm.array());
+        clip.add(frame);
     }
 
     @Override
@@ -95,6 +114,10 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
         if (closed) return;
         closed = true;
         line.close();
+        // What was still waiting in the device is cut off and was never heard.
+        long now = System.nanoTime();
+        if (clip != null) clip.ends(now);
+        played.silenced(now);
     }
 
     /** Windows' wave output: every write is one buffer in the device's queue. */
