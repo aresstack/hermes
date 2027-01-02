@@ -36,6 +36,11 @@ public final class LiveMicrophone implements LiveConversation.Source {
     private volatile boolean closed;
     private volatile String problem;
 
+    /** The names of the microphones the user can choose from, as {@link #open} takes them. */
+    public static java.util.List<String> devices() {
+        return Ear.microphones();
+    }
+
     /**
      * Opens the microphone and begins to take its sound.
      *

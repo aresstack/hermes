@@ -3,6 +3,7 @@ package com.aresstack.hermes.haru;
 import com.aresstack.hermes.speech.Downloads;
 import com.aresstack.hermes.speech.HaruVoice;
 import com.aresstack.hermes.speech.LiveConversation;
+import com.aresstack.hermes.speech.LiveLoudspeaker;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,7 +16,8 @@ import java.util.Locale;
  * <p>Started without a word it opens its window. The words below are for measuring without a person at the
  * machine: {@code laden [Ordner]} fetches and checks runtime and model and shows the progress as text;
  * {@code messen Aufnahme.wav [Karte]} holds a conversation in which a recording takes the microphone's place and
- * nothing is played, and writes the same report a real conversation gets.</p>
+ * nothing is played, and writes the same report a real conversation gets; {@code ton [Sekunden] [Gerät]} gives
+ * the running output silence, frame by frame as Haru would give it sound, and says whether the device took it.</p>
  */
 public final class HaruProbe {
     private HaruProbe() {
@@ -38,8 +40,11 @@ public final class HaruProbe {
                 boolean questions = arguments.length > 2 && arguments[2].startsWith("rueck");
                 System.exit(measure(hermes, Path.of(arguments[1]), questions ? Cards.QUESTIONS : Cards.FREE) ? 0 : 1);
             }
+            case "ton" -> System.exit(silence(arguments.length > 1 ? Integer.parseInt(arguments[1]) : 40,
+                    arguments.length > 2 ? arguments[2] : null) ? 0 : 1);
             default -> {
-                System.err.println("Ohne Wort öffnet sich das Fenster; sonst: laden [Ordner] | messen Aufnahme.wav");
+                System.err.println("Ohne Wort öffnet sich das Fenster; sonst: laden [Ordner] | messen Aufnahme.wav"
+                        + " [frei|rueckfragen] | ton [Sekunden] [Gerät]");
                 System.exit(2);
             }
         }
@@ -84,6 +89,36 @@ public final class HaruProbe {
         for (String label : haru.labels()) System.out.println(label + ": " + downloads.describe(label));
         System.out.println(haru.describe());
         return haru.installed();
+    }
+
+    /**
+     * Silence through the running output, in Haru's frames and pace. A device that does not play is found out by
+     * this: the frames pile up in it until it refuses more, which takes 34 seconds.
+     */
+    private static boolean silence(int seconds, String device) throws Exception {
+        int rate = 24_000, samples = 3_200;
+        System.out.println("Ausgabegeräte: " + String.join("; ", LiveLoudspeaker.devices()));
+        long asked = System.nanoTime();
+        try (LiveLoudspeaker out = LiveLoudspeaker.open(device, rate)) {
+            System.out.println("Ausgabe: " + out.describe() + String.format(Locale.GERMANY, ", geöffnet in %.0f ms",
+                    (System.nanoTime() - asked) / 1e6));
+            int frames = seconds * rate / samples;
+            long begun = System.nanoTime();
+            double slowest = 0;
+            for (int i = 0; i < frames; i++) {
+                long before = System.nanoTime();
+                out.play(new float[samples]);
+                slowest = Math.max(slowest, (System.nanoTime() - before) / 1e6);
+                long wait = (begun + (long) ((i + 1) * 1e9 * samples / rate) - System.nanoTime()) / 1_000_000L;
+                if (wait > 0) Thread.sleep(wait);
+            }
+            System.out.println(String.format(Locale.GERMANY, "%d Takte Stille in %.1f s abgegeben, Lücken: %d, "
+                    + "längste Abgabe %.1f ms", frames, (System.nanoTime() - begun) / 1e9, out.gaps(), slowest));
+            return out.gaps() == 0;
+        } catch (java.io.IOException failed) {
+            System.out.println("Die Ausgabe ist gescheitert: " + failed.getMessage());
+            return false;
+        }
     }
 
     /** A conversation with a recording in the microphone's place, in the recording's own pace, played nowhere. */

@@ -47,6 +47,8 @@ public final class HaruVoice implements ConversationVoice {
     private final Starter starter;
     private volatile boolean installing;
     private volatile SpeechCppWorker running;
+    /** The thread that waits for the model to load, so that {@link #close()} can end the waiting. */
+    private volatile Thread starting;
 
     /**
      * @param folder where runtime and model lie, see {@link #place(Path)}
@@ -251,16 +253,19 @@ public final class HaruVoice implements ConversationVoice {
             if (running != null) throw new IOException("Haru führt schon ein Gespräch.");
             Path log = folder.resolve("protokolle").resolve("speech-cpp-"
                     + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")) + ".log");
+            starting = Thread.currentThread();
             try {
                 // The graphics card and nothing else unless the property says so: a conversation that silently
                 // ran on the processor would be far too slow to be one. The worker reserves the conversation's
                 // memory for its longest duration when it warms up, so it is told that duration at its start.
                 worker = starter.start(runtime.program(), file, System.getProperty(DEVICE_PROPERTY, "gpu"),
                         List.of("--max-seconds", Integer.toString(opening.maxSeconds())), log);
+                running = worker;
             } catch (SpeechCppWorker.Failure failure) {
                 throw explained(failure, opening.maxSeconds());
+            } finally {
+                starting = null;
             }
-            running = worker;
         }
         try {
             return new Talk(worker, opening);
@@ -424,9 +429,15 @@ public final class HaruVoice implements ConversationVoice {
         }
     }
 
+    /**
+     * Ends what this voice is doing: fetching, loading the model, a conversation. A {@link #begin} that is still
+     * loading the model ends with an {@link InterruptedException}.
+     */
     @Override
     public void close() {
         cancel();
+        Thread loading = starting;
+        if (loading != null) loading.interrupt();
         SpeechCppWorker worker = running;
         if (worker != null) end(worker);
     }

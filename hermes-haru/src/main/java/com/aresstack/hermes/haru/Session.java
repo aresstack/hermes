@@ -36,6 +36,10 @@ final class Session {
     interface Watcher extends LiveConversation.Listener {
         /** What is happening now, in a few words. */
         void state(String state);
+
+        /** Which microphone and which output the conversation has opened. */
+        default void opened(String devices) {
+        }
     }
 
     /**
@@ -69,7 +73,7 @@ final class Session {
         return "Auf der Grafikkarte sind " + GraphicsMemory.gigabytes(use.free()) + " frei, Haru braucht für ein "
                 + "Gespräch von " + maxSeconds + " Sekunden etwa " + GraphicsMemory.gigabytes(needed) + "."
                 + (holders.isEmpty() ? "" : " Belegt ist der Speicher vor allem von: " + String.join(", ", holders) + ".")
-                + " So würde das Gespräch stocken.";
+                + " Mit so wenig freiem Speicher rechnet Haru langsamer, und das Gespräch kann stocken.";
     }
 
     /**
@@ -101,11 +105,13 @@ final class Session {
                 sink = sound.sink(talk.rate());
                 source = sound.source(talk.rate());
                 devices = "Mikrofon: " + source + " · Ausgabe: " + sink;
+                watcher.opened(devices);
                 watcher.state("Gespräch läuft");
                 result = LiveConversation.run(talk, source, sink, ended, watcher);
                 problem = result.problem();
+            } catch (InterruptedException endedWhileLoading) {
+                problem = "Beendet, bevor das Gespräch begann.";
             } catch (Exception failed) {
-                if (failed instanceof InterruptedException) Thread.currentThread().interrupt();
                 problem = failed.getMessage() == null ? failed.toString() : failed.getMessage();
             } finally {
                 if (source != null) source.close();
@@ -114,6 +120,8 @@ final class Session {
             }
             peak = memory.peak();
         }
+        // An interruption ended the conversation and has done its work; the report is written all the same.
+        Thread.interrupted();
         watcher.state("Bericht wird geschrieben");
         String report = report(began, setup, device, devices, loadSeconds, before, peak, result, problem);
         try {
@@ -150,8 +158,9 @@ final class Session {
         text.append(String.format(Locale.GERMANY, "Dauer: %s, %d Takte von je %.0f ms%n", clock(result.seconds()),
                 result.frames(), result.frameMillis()));
         text.append(String.format(Locale.GERMANY, "Rechenzeit je Takt: Median %.0f ms, 99. Perzentil %.0f ms, "
-                        + "längster %.0f ms; über %.0f ms lagen %d Takte%n", result.median(), result.percentile99(),
-                result.slowest(), result.frameMillis(), result.late()));
+                        + "längster %.0f ms; über %.0f ms %s%n", result.median(), result.percentile99(),
+                result.slowest(), result.frameMillis(),
+                result.late() == 1 ? "lag 1 Takt" : "lagen " + result.late() + " Takte"));
         text.append("Ausgelassene Takte: ").append(result.dropped()).append('\n');
         text.append("Lücken in der Ausgabe: ").append(result.gaps()).append('\n');
         if (before == null || peak < 0) {

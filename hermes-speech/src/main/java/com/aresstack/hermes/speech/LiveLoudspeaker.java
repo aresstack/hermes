@@ -55,14 +55,46 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
     private boolean closed;
 
     /**
-     * Opens the output device for sound at that rate.
+     * The names of the output devices the user can choose from, as {@link #open(String, int)} takes them; empty
+     * where the system's own device is the only one this class plays on.
+     */
+    public static List<String> devices() {
+        List<String> names = new ArrayList<>();
+        if (!windows()) return names;
+        try {
+            for (String name : Loudspeaker.devices()) {
+                if (!name.isBlank()) names.add(name);
+            }
+        } catch (LinkageError | RuntimeException unavailable) {
+            // Then there is nothing to choose from, and the system's own device plays.
+        }
+        return names;
+    }
+
+    /**
+     * Opens the output device for sound at that rate: the one named by {@link Loudspeaker#DEVICE_PROPERTY}, or
+     * the system's own.
      *
      * @throws IOException when the device cannot be opened; the message says why, in the user's language
      */
     public static LiveLoudspeaker open(int rate) throws IOException {
-        boolean windows = System.getProperty("os.name", "").startsWith("Windows");
-        return new LiveLoudspeaker(windows ? new WaveOut(rate) : new JavaSound(rate), rate,
+        return open(null, rate);
+    }
+
+    /**
+     * Opens an output device for sound at that rate.
+     *
+     * @param wanted a name from {@link #devices()}; null for the device {@link #open(int)} takes
+     * @throws IOException when the device is not there or cannot be opened; the message says why, in the user's
+     *                     language. No other device is taken in its place.
+     */
+    public static LiveLoudspeaker open(String wanted, int rate) throws IOException {
+        return new LiveLoudspeaker(windows() ? new WaveOut(rate, wanted) : new JavaSound(rate), rate,
                 PlayedSound.LOUDSPEAKERS);
+    }
+
+    private static boolean windows() {
+        return System.getProperty("os.name", "").startsWith("Windows");
     }
 
     LiveLoudspeaker(Line line, int rate, PlayedSound played) {
@@ -143,10 +175,10 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
         private final String name;
         private final List<Buffer> buffers = new ArrayList<>();
 
-        WaveOut(int rate) throws IOException {
+        WaveOut(int rate, String wanted) throws IOException {
             try {
                 winmm = Native.load("winmm", Loudspeaker.WinMM.class);
-                String chosen = System.getProperty(Loudspeaker.DEVICE_PROPERTY, "").strip();
+                String chosen = (wanted != null ? wanted : System.getProperty(Loudspeaker.DEVICE_PROPERTY, "")).strip();
                 List<String> names = Loudspeaker.devices();
                 int index = chosen.isEmpty() ? -1 : Loudspeaker.indexOf(names, chosen);
                 if (!chosen.isEmpty() && index < 0) {
