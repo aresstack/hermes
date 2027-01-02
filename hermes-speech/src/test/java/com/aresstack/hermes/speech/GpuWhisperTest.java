@@ -94,6 +94,24 @@ class GpuWhisperTest {
     }
 
     @Test
+    void cleansUpBehindOlderVersionsAlsoWhenTheCardIsFull(@TempDir Path home) throws Exception {
+        Path programs = Files.createDirectories(home.resolve("whisper-cpp/" + GpuWhisper.BUILD));
+        Files.writeString(programs.resolve("whisper-server.exe"), "x");
+        Files.writeString(Files.createDirectories(home.resolve("models")).resolve("ggml-large-v3.bin"), "x");
+        Path note = Files.writeString(programs.resolve("server-999999999.pid"), "999999998");
+        Files.writeString(home.resolve("total.txt"), "1000");
+
+        try (GpuWhisper whisper = new GpuWhisper(home, "large-v3", "de", new Downloads(), TestCard.of(home, "Test"))) {
+            whisper.install();
+            for (int i = 0; i < 1000 && !whisper.describe().contains("kein Platz"); i++) Thread.sleep(10);
+
+            assertTrue(whisper.describe().contains("kein Platz für Whisper large-v3"), whisper.describe());
+            assertFalse(Files.exists(note));
+        }
+        TestCard.quiet();
+    }
+
+    @Test
     void clearsTheNoteOfAProgramThatIsGone(@TempDir Path folder) throws Exception {
         Path note = folder.resolve("server-999999999.pid");
         Files.writeString(note, "999999998");

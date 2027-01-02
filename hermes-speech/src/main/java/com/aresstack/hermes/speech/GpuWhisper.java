@@ -79,6 +79,8 @@ public final class GpuWhisper implements AutoCloseable {
     public void install() {
         Thread worker = new Thread(() -> {
             try {
+                // Before anything else: what it takes of the card may be what this program's model needs.
+                stopLeftOver();
                 if (executable() == null) fetchProgram();
                 if (executable() == null || !downloads.fetchNow(modelLabel(), List.of(new Downloads.File(
                         URI.create(MODELS + modelFile.getFileName()), modelFile)))) {
@@ -197,7 +199,6 @@ public final class GpuWhisper implements AutoCloseable {
         if (executable == null || !Files.isRegularFile(modelFile)) {
             throw new IOException("whisper.cpp ist noch nicht eingerichtet.");
         }
-        stopLeftOver();
         return new ProcessBuilder(executable.toString(), "-m", modelFile.toString(), "--host", "127.0.0.1",
                 "--port", String.valueOf(port), "-l", language)
                 .directory(executable.getParent().toFile())

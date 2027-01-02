@@ -155,13 +155,9 @@ final class ModelServer implements AutoCloseable {
         thread.start();
     }
 
-    /**
-     * Loads the model as soon as another one has left the card.
-     *
-     * @return false when there is none that could
-     */
-    private boolean waitForRoom() {
-        if (closed || !waitingForRoom.compareAndSet(false, true)) return true;
+    /** Loads the model as soon as there is room for it. When nobody can say when, it is loaded once it is needed. */
+    private void waitForRoom() {
+        if (closed || !waitingForRoom.compareAndSet(false, true)) return;
         boolean told = false;
         try {
             told = card.whenRoom(model, () -> {
@@ -169,13 +165,11 @@ final class ModelServer implements AutoCloseable {
                 ahead();
             });
         } catch (IOException unreadable) {
-            // As below.
+            // Then nobody will tell.
         } catch (InterruptedException ended) {
             Thread.currentThread().interrupt();
         }
-        // Otherwise it is loaded when somebody needs it.
         if (!told) waitingForRoom.set(false);
-        return told;
     }
 
     /** The port the model answers on, for a request now; loads the model and waits for it when it is not there. */
@@ -208,6 +202,9 @@ final class ModelServer implements AutoCloseable {
     byte[] post(int port, String path, String contentType, byte[] body, Duration patience)
             throws IOException, InterruptedException {
         GraphicsCard.Use asked = use;
+        // The first request of a model that is only loaded ahead is no use of it.
+        boolean needed = asked != null && (ready || wanted);
+        if (needed) asked.computing(true);
         HttpResponse<byte[]> response;
         try {
             response = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
@@ -217,9 +214,9 @@ final class ModelServer implements AutoCloseable {
             // Whoever asks next gets a new one; its end is noticed like any other.
             if (ready && asked != null && asked.port() == port) asked.discard();
             throw new IOException(model.title() + " hat nach " + patience.toSeconds() + " Sekunden nicht geantwortet");
+        } finally {
+            if (needed) asked.computing(false);
         }
-        // The first request of a model that is only loaded ahead is no use of it.
-        if (ready && asked != null) asked.used();
         if (response.statusCode() != 200) {
             String reason = new String(response.body(), StandardCharsets.UTF_8).replaceAll("\\s+", " ").strip();
             throw new IOException(model.title() + " antwortet mit HTTP " + response.statusCode() + ": "
@@ -327,8 +324,7 @@ final class ModelServer implements AutoCloseable {
         ready = false;
         if (gone.madeRoom()) {
             LOG.info(model.title() + " hat auf der Grafikkarte Platz gemacht und kommt wieder, sobald dort Platz ist");
-            // The one it has left for may be gone again already.
-            if (!waitForRoom()) ahead();
+            waitForRoom();
             return;
         }
         // Once, at once: whoever speaks next shall not wait for it. One that keeps crashing waits until it is asked.

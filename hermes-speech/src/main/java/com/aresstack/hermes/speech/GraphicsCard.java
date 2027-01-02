@@ -141,9 +141,12 @@ public final class GraphicsCard {
     /**
      * What the folder says about a loaded model. Programs with another version of this library read it as well, so
      * fields may be added but never change their meaning or go.
+     *
+     * @param loadingSince when it was started, in milliseconds; 0 once it is loaded
+     * @param freeBefore   the card's free megabytes right before it was started; -1 when nobody knows
      */
     private record Loaded(String id, String title, int megabytes, boolean shared, long pid, long started, int port,
-                          String guard, long loadingSince) {
+                          String guard, long loadingSince, long freeBefore) {
         Optional<ProcessHandle> process() {
             return living(pid, started);
         }
@@ -162,6 +165,7 @@ public final class GraphicsCard {
             note.addProperty("port", port);
             note.addProperty("guard", guard);
             note.addProperty("loadingSince", loadingSince);
+            note.addProperty("freeBefore", freeBefore);
             return note.toString();
         }
 
@@ -170,7 +174,8 @@ public final class GraphicsCard {
             return new Loaded(id, note.get("title").getAsString(), note.get("megabytes").getAsInt(),
                     note.get("shared").getAsBoolean(), note.get("pid").getAsLong(), note.get("started").getAsLong(),
                     note.get("port").getAsInt(), note.get("guard").getAsString(),
-                    note.get("loadingSince").getAsLong());
+                    note.get("loadingSince").getAsLong(),
+                    note.has("freeBefore") ? note.get("freeBefore").getAsLong() : -1);
         }
     }
 
@@ -276,6 +281,7 @@ public final class GraphicsCard {
 
     private Use begin(Model model, Start start, boolean now) throws IOException {
         int port = model.shared() ? freePort() : 0;
+        GraphicsMemory.Use before = gauge.get();
         // Before the process, so that it is under the guard from its first moment on.
         String name = "hermes-" + model.id() + "-" + UUID.randomUUID();
         ProcessGuard.Hold hold = guard.create(name);
@@ -286,7 +292,8 @@ public final class GraphicsCard {
             Files.deleteIfExists(folder.resolve(model.id() + MADE_ROOM));
             Path file = enter(model.id(), now);
             Loaded loaded = new Loaded(model.id(), model.title(), model.megabytes(), model.shared(), process.pid(),
-                    startedAt(process.toHandle()), port, guarded ? name : "", System.currentTimeMillis());
+                    startedAt(process.toHandle()), port, guarded ? name : "", System.currentTimeMillis(),
+                    before == null ? -1 : before.free() >> 20);
             write(loaded);
             LOG.info(model.title() + " wird auf die Grafikkarte geladen (Prozess " + process.pid() + ") für " + program);
             return new Use(loaded, process.toHandle(), hold, file, true, now);
@@ -330,16 +337,14 @@ public final class GraphicsCard {
     private Room room() {
         GraphicsMemory.Use memory = gauge.get();
         if (memory == null) return null;
-        long free = memory.free() >> 20, used = 0;
-        boolean loading = false;
+        long free = memory.free() >> 20, before = free, coming = 0, used = 0;
         List<Loaded> idle = new ArrayList<>();
         List<String> holders = new ArrayList<>();
         for (Loaded loaded : all()) {
             holders.add(loaded.title() + " (" + names(loaded.id()) + ")");
             if (loaded.loading()) {
-                // What is free now is partly its own.
-                free -= loaded.megabytes();
-                loading = true;
+                coming += loaded.megabytes();
+                before = Math.max(before, loaded.freeBefore());
             }
             // One that serves a single program stays for as long as that program has it.
             if (!loaded.shared()) continue;
@@ -347,7 +352,9 @@ public final class GraphicsCard {
             else idle.add(loaded);
         }
         idle.sort(Comparator.comparingLong(loaded -> lastUsed(loaded.id())));
-        return new Room(memory.total() >> 20, free, idle, used, loading,
+        // What models that are still loading have not taken yet is free now and no longer before long.
+        free -= Math.max(0, coming - (before - free));
+        return new Room(memory.total() >> 20, free, idle, used, coming > 0,
                 holders.isEmpty() ? "" : "; geladen: " + String.join(", ", holders));
     }
 
@@ -382,8 +389,8 @@ public final class GraphicsCard {
     }
 
     /**
-     * Tells once when it is worth trying again to have a model on the card: when one of those that lie on it now
-     * has gone, or at once when another program has loaded this one meanwhile.
+     * Tells once when it is worth trying again to have a model on the card ready: at once when there is room for it
+     * by now or another program has loaded it meanwhile, otherwise when one of those that lie on it now has gone.
      *
      * @return false when nothing lies on it, so that nothing will be told; what else fills the card is not known here
      */
@@ -391,15 +398,14 @@ public final class GraphicsCard {
         List<CompletableFuture<ProcessHandle>> ends = new ArrayList<>();
         // In turn, so that whoever has just made another model leave has its own on the card by then.
         try (MachineLock turn = turn(TURN)) {
-            for (Loaded loaded : all()) {
-                Optional<ProcessHandle> process = loaded.process();
-                if (process.isEmpty()) continue;
-                if (loaded.id().equals(model.id())) {
-                    ASIDE.execute(told);
-                    return true;
-                }
-                ends.add(process.get().onExit());
+            Loaded meanwhile = read(model.id());
+            Room room = room();
+            if (meanwhile != null && meanwhile.process().isPresent()
+                    || room != null && room.shortage(model, false) == null) {
+                ASIDE.execute(told);
+                return true;
             }
+            for (Loaded loaded : all()) loaded.process().ifPresent(process -> ends.add(process.onExit()));
         }
         if (ends.isEmpty()) return false;
         CompletableFuture.anyOf(ends.toArray(CompletableFuture[]::new)).thenRunAsync(told, ASIDE);
@@ -606,9 +612,10 @@ public final class GraphicsCard {
         private final ProcessGuard.Hold hold;
         private final Path file;
         private final boolean started;
-        private volatile boolean used;
-        private volatile boolean held;
-        private volatile long noted = System.nanoTime();
+        private boolean used;
+        private boolean held;
+        private int requests;
+        private long noted = System.nanoTime();
         private boolean left;
 
         private Use(Loaded loaded, ProcessHandle process, ProcessGuard.Hold hold, Path file, boolean started,
@@ -647,7 +654,7 @@ public final class GraphicsCard {
                 Loaded now = turn == null ? null : read(loaded.id());
                 if (now == null || now.pid() != loaded.pid() || now.loadingSince() == 0) return;
                 write(new Loaded(now.id(), now.title(), now.megabytes(), now.shared(), now.pid(), now.started(),
-                        now.port(), now.guard(), 0));
+                        now.port(), now.guard(), 0, now.freeBefore()));
             } catch (IOException unwritable) {
                 // It counts as loading a little longer.
             } catch (InterruptedException interrupted) {
@@ -656,30 +663,41 @@ public final class GraphicsCard {
         }
 
         /** Says that the model is being used right now, so that it does not make room for another one. */
-        public void used() {
-            long now = System.nanoTime();
-            // Often enough to count as in use, and not with every request.
-            if (held || used && now - noted < inUse.toNanos() / 6) return;
+        public synchronized void used() {
+            // Often enough to count as in use, and not every time.
+            if (needed() || used && System.nanoTime() - noted < inUse.toNanos() / 6) return;
             used = true;
-            noted = now;
-            note(System.currentTimeMillis());
+            note();
+        }
+
+        /** Says that a request to the model begins or has ended: nobody takes the model away in the middle of one. */
+        synchronized void computing(boolean on) {
+            boolean before = needed();
+            requests += on ? 1 : -1;
+            used = true;
+            if (needed() != before) note();
         }
 
         /**
          * Says that the model is needed without a break, used or not, e.g. as long as a microphone is open, or that
          * this is over.
          */
-        public void held(boolean on) {
-            if (held == on) return;
+        public synchronized void held(boolean on) {
+            boolean before = needed();
             held = on;
-            note(on ? User.HELD : System.currentTimeMillis());
+            if (needed() != before) note();
         }
 
-        private synchronized void note(long time) {
+        private boolean needed() {
+            return held || requests > 0;
+        }
+
+        private void note() {
+            noted = System.nanoTime();
             try {
                 // Only into the file that is there: a model that was taken off the card has no users any more.
-                Files.writeString(file, user(time), StandardCharsets.UTF_8, StandardOpenOption.WRITE,
-                        StandardOpenOption.TRUNCATE_EXISTING);
+                Files.writeString(file, user(needed() ? User.HELD : System.currentTimeMillis()),
+                        StandardCharsets.UTF_8, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
             } catch (IOException gone) {
                 // The next request finds out.
             }
