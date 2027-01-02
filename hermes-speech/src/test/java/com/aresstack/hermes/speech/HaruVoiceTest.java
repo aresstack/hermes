@@ -102,6 +102,10 @@ class HaruVoiceTest {
     }
 
     private HaruVoice haru(String archiveChecksum, String modelChecksum) {
+        return haru(archiveChecksum, modelChecksum, downloads);
+    }
+
+    private HaruVoice haru(String archiveChecksum, String modelChecksum, Downloads downloads) {
         return new HaruVoice(home.resolve("haru"), downloads, new HuggingFace(origin),
                 new SpeechCpp.Release("9.9.9", origin + "/speech.zip", archiveChecksum, archive.length, "speech"),
                 new ModelFile.Pin("jemand/Haru-Test", REVISION, "haru.gguf", model.length, modelChecksum),
@@ -182,6 +186,19 @@ class HaruVoiceTest {
         install(again);
 
         assertTrue(asked.isEmpty(), asked.toString());
+    }
+
+    @Test
+    void twoProgramsThatFetchAtTheSameTimeFetchOnce() throws Exception {
+        HaruVoice one = haru(), other = haru(sha256(archive), sha256(model), new Downloads());
+
+        one.install();
+        install(other);
+        for (int i = 0; i < 1000 && one.installing(); i++) Thread.sleep(10);
+
+        assertTrue(one.installed(), one.describe());
+        assertTrue(other.installed(), other.describe());
+        assertEquals(List.of("/speech.zip", MODEL_PATH), asked);
     }
 
     @Test

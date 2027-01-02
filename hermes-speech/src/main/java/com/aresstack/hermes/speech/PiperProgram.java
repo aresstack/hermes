@@ -58,25 +58,27 @@ public final class PiperProgram implements AutoCloseable {
     public void install() {
         Thread worker = new Thread(() -> {
             try {
-                if (executable() != null) return;
-                Path archive = programs.resolve(ARCHIVE);
-                if (!downloads.fetchNow(label(), List.of(new Downloads.File(
-                        URI.create(RELEASES + BUILD + "/" + ARCHIVE), archive)))) {
-                    return;
-                }
-                if (!ARCHIVE_SHA256.equals(GpuWhisper.sha256(archive))) {
-                    Files.deleteIfExists(archive);
-                    downloads.fail(label(), "Prüfsumme stimmt nicht, Datei verworfen");
-                    return;
-                }
-                GpuWhisper.unpack(archive, programs);
-                Files.deleteIfExists(archive);
+                if (executable() == null) fetchProgram();
             } catch (Exception failed) {
                 downloads.fail(label(), failed.getMessage() == null ? failed.toString() : failed.getMessage());
             }
         }, "hermes-piper-install");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    private void fetchProgram() throws Exception {
+        try (MachineLock turn = downloads.turn(label(), programs)) {
+            if (executable() != null) return;
+            Path archive = programs.resolve(ARCHIVE);
+            if (!downloads.fetchNow(label(), List.of(new Downloads.File(
+                    URI.create(RELEASES + BUILD + "/" + ARCHIVE), archive)))) {
+                return;
+            }
+            if (ARCHIVE_SHA256.equals(GpuWhisper.sha256(archive))) GpuWhisper.unpack(archive, programs);
+            else downloads.fail(label(), "Prüfsumme stimmt nicht, Datei verworfen");
+            Files.deleteIfExists(archive);
+        }
     }
 
     /** True when program and voice are on the machine. */

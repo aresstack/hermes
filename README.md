@@ -42,7 +42,7 @@ try (Speech speech = Speech.open(Speech.Settings.usual(), "My program")) {
 The voices are prepared with the first `voices()`, the recognition with the first `ear()`; what is missing on the
 machine is fetched then, in the background. `close()` ends the programs that compute voices and recognition.
 Every program that uses the library shares `~/.hermes`, so models and voices one of them fetched are there for
-the others.
+the others, and what two of them want at the same time is fetched once.
 
 ### One graphics card for all programs
 
@@ -57,10 +57,10 @@ for that.
   one that uses it, also when that one crashed: under Windows it runs in a job object that only the programs using
   it hold.
 - Before a model is loaded, its need is compared with what `nvidia-smi` says is free. A model that nobody is using
-  (nobody is being listened to, and its last request was more than ten seconds ago) makes room for one that is
-  needed, and comes back by itself when that one has gone. When there is still no room, loading is refused instead
-  of overfilling the card, which would make everything on it slow: the recognition on the processor and the Piper
-  voices take over, and `status` says what fills the card.
+  (nobody is being listened to, no request is running, and the last one ended more than ten seconds ago) makes room
+  for one that is needed, and comes back by itself when that one has gone. When there is still no room, loading is
+  refused instead of overfilling the card, which would make everything on it slow: the recognition on the processor
+  and the Piper voices take over, and `status` says what fills the card.
 
 Recognition, Qwen3-TTS and Chatterbox work this way (`GraphicsCard`, `ModelServer`). Haru holds one conversation at
 a time and serves only the program that began it, so a second program is told who has it; it gets its room the same

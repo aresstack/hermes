@@ -75,6 +75,16 @@ public final class TestCard {
                 .redirectErrorStream(true).redirectOutput(folder.resolve(id + ".log").toFile());
     }
 
+    /** Waits until nothing goes on in the background any more, so that the test's folder can be deleted. */
+    static void quiet() throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (Thread.getAllStackTraces().keySet().stream().map(Thread::getName).anyMatch(name ->
+                name.startsWith("hermes-load-") || name.equals("hermes-graphics-card"))) {
+            if (System.nanoTime() > deadline) throw new IllegalStateException("A model is still being loaded");
+            Thread.sleep(20);
+        }
+    }
+
     /** A request to the model; the answer is the process that gave it. */
     static long ask(ModelServer server) throws IOException, InterruptedException {
         return Long.parseLong(new String(server.post(server.port(), "/ask", "text/plain", new byte[0],

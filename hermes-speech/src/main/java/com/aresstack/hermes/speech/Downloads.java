@@ -22,6 +22,9 @@ import java.util.Map;
  * Fetches model files Hermes needs once, in the background, and can say how far it is. A file appears under its final
  * name only when it is complete; an interrupted download leaves a {@code .part} file. The next start replaces it,
  * or goes on where it ended when the source never changes ({@link File#unchanging()}).
+ *
+ * <p>The folders belong to all programs that use this library. What two of them want at the same time is fetched
+ * once: the second one waits and shows how far the first one is.</p>
  */
 public final class Downloads {
     /**
@@ -94,26 +97,17 @@ public final class Downloads {
         long done = 0;
         try {
             for (File file : files) {
-                Files.createDirectories(file.target().getParent());
                 Path part = file.target().resolveSibling(file.target().getFileName() + ".part");
-                for (int attempt = 0; ; attempt++) {
-                    long before = Files.isRegularFile(part) ? Files.size(part) : 0;
-                    try {
-                        transfer(label, file, part, done, whole);
-                        break;
-                    } catch (Refused refused) {
-                        throw refused;
-                    } catch (IOException broken) {
-                        // Only where going on is safe, and only while each attempt brings something.
-                        long now = Files.isRegularFile(part) ? Files.size(part) : 0;
-                        if (!file.unchanging() || cancelled.contains(label)) throw broken;
-                        if (now <= before && attempt >= RETRIES) throw broken;
-                        if (now > before) attempt = 0;
-                        Thread.sleep(2_000);
+                Path lock = file.target().resolveSibling(file.target().getFileName() + ".lock");
+                try (MachineLock turn = turn(label, lock, part, done, whole)) {
+                    if (!Files.isRegularFile(file.target())) {
+                        complete(label, file, part, done, whole);
+                        Files.move(part, file.target(), StandardCopyOption.REPLACE_EXISTING);
                     }
                 }
-                done += Files.size(part);
-                Files.move(part, file.target(), StandardCopyOption.REPLACE_EXISTING);
+                done += Files.size(file.target());
+                // Nobody waits any more for a file that is there.
+                remove(lock);
             }
             report(label, done, done, null, true);
             return true;
@@ -124,6 +118,65 @@ public final class Downloads {
             report(label, done, -1, "abgebrochen", true);
         }
         return false;
+    }
+
+    /**
+     * The turn to write into a folder that all programs share, e.g. to fetch and unpack a program there. Whoever
+     * gets it looks first whether somebody else has done the work meanwhile.
+     *
+     * @throws InterruptedException when the label was cancelled before it was this program's turn
+     */
+    MachineLock turn(String label, Path folder) throws IOException, InterruptedException {
+        return turn(label, folder.resolve("einrichten.lock"), null, 0, -1);
+    }
+
+    /** @param part what another program is writing meanwhile, for the progress; or null */
+    private MachineLock turn(String label, Path lock, Path part, long done, long whole)
+            throws IOException, InterruptedException {
+        while (true) {
+            MachineLock turn = MachineLock.take(lock, Duration.ofSeconds(1));
+            if (turn != null) return turn;
+            if (cancelled.contains(label)) throw new InterruptedException();
+            if (part != null) report(label, done + size(part), whole, null, false);
+        }
+    }
+
+    /** A file's size, 0 while there is none. */
+    private static long size(Path file) {
+        try {
+            return Files.size(file);
+        } catch (IOException notThere) {
+            return 0;
+        }
+    }
+
+    private static void remove(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException inUse) {
+            // It is empty and does no harm.
+        }
+    }
+
+    /** Fetches one file into its {@code .part}, in several goes where the source never changes. */
+    private void complete(String label, File file, Path part, long done, long whole)
+            throws IOException, InterruptedException {
+        for (int attempt = 0; ; attempt++) {
+            long before = size(part);
+            try {
+                transfer(label, file, part, done, whole);
+                return;
+            } catch (Refused refused) {
+                throw refused;
+            } catch (IOException broken) {
+                // Only where going on is safe, and only while each attempt brings something.
+                long now = size(part);
+                if (!file.unchanging() || cancelled.contains(label)) throw broken;
+                if (now <= before && attempt >= RETRIES) throw broken;
+                if (now > before) attempt = 0;
+                Thread.sleep(2_000);
+            }
+        }
     }
 
     /** The source answered, and its answer is no: asking again changes nothing. */
@@ -142,7 +195,7 @@ public final class Downloads {
      */
     private void transfer(String label, File file, Path part, long done, long whole)
             throws IOException, InterruptedException {
-        long have = file.unchanging() && Files.isRegularFile(part) ? Files.size(part) : 0;
+        long have = file.unchanging() ? size(part) : 0;
         HttpResponse<InputStream> response = ask(file, have);
         if (have > 0 && response.statusCode() == 416) {
             // The part is as long as the file or longer, so it is not what the source has: begin again.

@@ -97,10 +97,15 @@ final class SpeechCpp {
      * @throws IOException          when it could not be fetched or is not the fixed release; the archive is discarded
      */
     void fetch(String label) throws Exception {
-        if (installed()) {
-            downloads.finished(label, release.size());
-            return;
+        if (!installed()) {
+            try (MachineLock turn = downloads.turn(label, folder)) {
+                if (!installed()) fetchAndUnpack(label);
+            }
         }
+        downloads.finished(label, release.size());
+    }
+
+    private void fetchAndUnpack(String label) throws Exception {
         Path archive = folder.resolve(release.archive().substring(release.archive().lastIndexOf('/') + 1));
         if (!downloads.fetchNow(label, List.of(new Downloads.File(URI.create(release.archive()), archive, true)),
                 release.size())) {
@@ -115,6 +120,5 @@ final class SpeechCpp {
         program().toFile().setExecutable(true);
         Files.writeString(complete(), release.sha256(), StandardCharsets.UTF_8);
         Files.deleteIfExists(archive);
-        downloads.finished(label, release.size());
     }
 }
