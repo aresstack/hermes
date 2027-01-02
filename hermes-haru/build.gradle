@@ -1,0 +1,16 @@
+// Haru on its own: a small program that holds one conversation with Haru, without any other program, and
+// measures it. It uses nothing but the speech library, so what it loads, checks, starts and plays is what a
+// program that builds Haru in uses later.
+plugins {
+    id 'java'
+    id 'application'
+}
+
+dependencies {
+    implementation project(':hermes-speech')
+}
+
+application {
+    mainClass = 'com.aresstack.hermes.haru.HaruProbe'
+    applicationDefaultJvmArgs = previewSwitches + ['--enable-native-access=ALL-UNNAMED']
+}
