@@ -58,7 +58,7 @@ public final class EchoProbe {
                                 play.getAbsolutePath(), device);
                 Process running = player.redirectErrorStream(true).start();
                 new java.io.BufferedReader(new java.io.InputStreamReader(running.getInputStream())).lines()
-                        .forEach(line -> System.out.println("[player] " + line));
+                        .forEach(said -> System.out.println("[player] " + said));
                 running.waitFor();
                 System.out.println("Wiedergabe beendet.");
             } catch (Exception failed) {
