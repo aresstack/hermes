@@ -119,7 +119,10 @@ public final class LiveConversation {
             return Wav.encode(user, rate);
         }
 
-        /** The voice's side as a WAV file, as long as the user's and in time with it. */
+        /**
+         * The voice's side as a WAV file, in time with the user's: it begins with the frame the voice gave before
+         * it heard anything, so it is one frame longer.
+         */
         public byte[] voiceWav() {
             return Wav.encode(voice, rate);
         }

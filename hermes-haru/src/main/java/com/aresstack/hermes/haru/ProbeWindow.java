@@ -307,10 +307,9 @@ final class ProbeWindow {
     /** The system's own device first, then every device by its name. */
     private static void devices(JComboBox<Choice> box, List<String> names) {
         box.addItem(new Choice("", "Standardgerät"));
-        // Windows cuts the names of its output devices to 31 letters; the dots say that there is more.
-        for (String name : names) box.addItem(new Choice(name, name.length() == 31 ? name + "…" : name));
+        for (String name : names) box.addItem(new Choice(name, name));
         // A long device name must not push the other fields out of the window.
-        box.setPrototypeDisplayValue(new Choice("", "Lautsprecher (Sound Blaster AE-7)"));
+        box.setPrototypeDisplayValue(new Choice("", "Lautsprecher (Steam Streaming)"));
     }
 
     /** A label and its field, the field as wide as {@code width} columns of the grid. */

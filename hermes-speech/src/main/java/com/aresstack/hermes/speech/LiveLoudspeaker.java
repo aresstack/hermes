@@ -7,13 +7,16 @@ import com.sun.jna.ptr.PointerByReference;
 
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.DataLine;
 import javax.sound.sampled.LineUnavailableException;
+import javax.sound.sampled.Mixer;
 import javax.sound.sampled.SourceDataLine;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.LongSupplier;
 
 /**
@@ -72,13 +75,40 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
         List<String> names = new ArrayList<>();
         if (!windows()) return names;
         try {
+            List<String> known = new ArrayList<>();
+            DataLine.Info line = new DataLine.Info(SourceDataLine.class, new AudioFormat(48000, 16, 2, true, false));
+            for (Mixer.Info mixer : AudioSystem.getMixerInfo()) {
+                try {
+                    if (AudioSystem.getMixer(mixer).isLineSupported(line)) known.add(mixer.getName());
+                } catch (RuntimeException unusable) {
+                    // A device that cannot even be asked lends no name.
+                }
+            }
             for (String name : Loudspeaker.devices()) {
-                if (!name.isBlank()) names.add(name);
+                if (!name.isBlank()) names.add(whole(name, known));
             }
         } catch (LinkageError | RuntimeException unavailable) {
             // Then there is nothing to choose from, and the system's own device plays.
         }
         return names;
+    }
+
+    /**
+     * Windows' wave output cuts a device's name to 31 letters; Java Sound knows the same device by its whole
+     * name, which is the one the user knows.
+     *
+     * @param known the whole names of the output devices
+     * @return the whole name when exactly one device begins with the cut one, else the name as it is
+     */
+    static String whole(String name, List<String> known) {
+        if (name.length() < 31) return name;
+        String found = null;
+        for (String candidate : known) {
+            if (!candidate.toLowerCase(Locale.ROOT).startsWith(name.toLowerCase(Locale.ROOT))) continue;
+            if (found != null && !found.equals(candidate)) return name;
+            found = candidate;
+        }
+        return found == null ? name : found;
     }
 
     /**
@@ -216,7 +246,7 @@ public final class LiveLoudspeaker implements LiveConversation.Sink {
                     throw new IOException("Das Ausgabegerät „" + chosen + "“ gibt es gerade nicht. Vorhanden: "
                             + String.join("; ", names));
                 }
-                name = index < 0 ? "Standardgerät von Windows" : names.get(index);
+                name = index < 0 ? "Standardgerät von Windows" : chosen;
                 Memory format = new Memory(18);
                 format.setShort(0, (short) 1);            // PCM
                 format.setShort(2, (short) 1);            // one channel

@@ -127,6 +127,25 @@ class LiveLoudspeakerTest {
     }
 
     @Test
+    void aDeviceNameThatWindowsCutIsGivenWhole() {
+        List<String> known = List.of("Primärer Soundtreiber", "Lautsprecher (Sound Blaster AE-7)",
+                "Lautsprecher (Steam Streaming Speakers)", "Lautsprecher (Steam Streaming Microphone)");
+
+        assertEquals("Lautsprecher (Sound Blaster AE-7)",
+                LiveLoudspeaker.whole("Lautsprecher (Sound Blaster AE-", known));
+        assertEquals("Lautsprecher (Steam Streaming Speakers)",
+                LiveLoudspeaker.whole("Lautsprecher (Steam Streaming S", known));
+        // A short name is whole already, and a cut one that nothing or more than one device begins with stays.
+        assertEquals("Kopfhörer", LiveLoudspeaker.whole("Kopfhörer", known));
+        assertEquals("LS49AG95 (NVIDIA High Definitio", LiveLoudspeaker.whole("LS49AG95 (NVIDIA High Definitio", known));
+        assertEquals("Lautsprecher (Steam Streaming S", LiveLoudspeaker.whole("Lautsprecher (Steam Streaming S",
+                List.of("Lautsprecher (Steam Streaming Speakers)", "Lautsprecher (Steam Streaming Sound)")));
+        // The whole name finds its device again among the cut ones.
+        assertEquals(1, Loudspeaker.indexOf(List.of("Lautsprecher (Steam Streaming S", "Lautsprecher (Sound Blaster AE-"),
+                "Lautsprecher (Sound Blaster AE-7)"));
+    }
+
+    @Test
     void namesItsDevice() {
         assertEquals("Testgerät", loudspeaker.describe());
         assertEquals("Testgerät", loudspeaker.toString());
