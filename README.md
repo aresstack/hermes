@@ -42,7 +42,7 @@ try (Speech speech = Speech.open(Speech.Settings.usual(), "My program")) {
 The voices are prepared with the first `voices()`, the recognition with the first `ear()`; what is missing on the
 machine is fetched then, in the background. `close()` ends the programs that compute voices and recognition.
 Every program that uses the library shares `~/.hermes`, so models and voices one of them fetched are there for
-the others.
+the others, and what two of them want at the same time is fetched once.
 
 ### One graphics card for all programs
 

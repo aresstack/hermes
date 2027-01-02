@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -179,6 +180,47 @@ class DownloadsTest {
         assertFalse(fetch("/nirgends", true));
 
         assertEquals("fehlgeschlagen (HTTP 404 für " + origin + "/nirgends)", downloads.describe("Modell"));
+    }
+
+    @Test
+    void whatTwoProgramsWantAtTheSameTimeIsFetchedOnce() throws Exception {
+        CountDownLatch half = new CountDownLatch(1), rest = new CountDownLatch(1);
+        server.createContext("/slow", exchange -> {
+            note(exchange);
+            exchange.sendResponseHeaders(200, content.length);
+            exchange.getResponseBody().write(content, 0, 131_072);
+            exchange.getResponseBody().flush();
+            half.countDown();
+            try {
+                rest.await();
+            } catch (InterruptedException ended) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.getResponseBody().write(content, 131_072, content.length - 131_072);
+            exchange.close();
+        });
+        List<Downloads.File> files = List.of(new Downloads.File(URI.create(origin + "/slow"), folder.resolve("a.bin")));
+        Downloads other = new Downloads(), third = new Downloads();
+        downloads.start("Modell", files);
+        half.await();
+        other.start("Modell", files);
+        third.start("Modell", files);
+
+        for (int i = 0; i < 1000 && other.state("Modell").done() < 131_072; i++) Thread.sleep(10);
+        assertEquals(131_072, other.state("Modell").done(), "the second one shows how far the first one is");
+        third.cancel("Modell");
+        for (int i = 0; i < 1000 && !third.state("Modell").finished(); i++) Thread.sleep(10);
+        assertEquals("fehlgeschlagen (abgebrochen)", third.describe("Modell"), "nobody has to wait for the others");
+
+        rest.countDown();
+        for (Downloads one : List.of(downloads, other)) {
+            for (int i = 0; i < 1000 && !one.state("Modell").finished(); i++) Thread.sleep(10);
+            assertEquals("geladen (0 MB)", one.describe("Modell"));
+        }
+        assertArrayEquals(content, Files.readAllBytes(folder.resolve("a.bin")));
+        assertEquals(1, ranges.size(), "asked for once");
+        for (int i = 0; i < 1000 && folder.toFile().list().length > 1; i++) Thread.sleep(10);
+        assertArrayEquals(new String[]{"a.bin"}, folder.toFile().list(), "nothing else stays");
     }
 
     @Test

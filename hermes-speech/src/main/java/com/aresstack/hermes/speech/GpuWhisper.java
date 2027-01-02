@@ -79,22 +79,8 @@ public final class GpuWhisper implements AutoCloseable {
     public void install() {
         Thread worker = new Thread(() -> {
             try {
-                if (executable() == null) {
-                    Path archive = programs.resolve(ARCHIVE);
-                    if (!downloads.fetchNow(programLabel(), List.of(new Downloads.File(
-                            URI.create(RELEASES + BUILD + "/" + ARCHIVE), archive)))) {
-                        return;
-                    }
-                    String sum = sha256(archive);
-                    if (!ARCHIVE_SHA256.equals(sum)) {
-                        Files.deleteIfExists(archive);
-                        downloads.fail(programLabel(), "Prüfsumme stimmt nicht, Datei verworfen");
-                        return;
-                    }
-                    unpack(archive, programs);
-                    Files.deleteIfExists(archive);
-                }
-                if (!downloads.fetchNow(modelLabel(), List.of(new Downloads.File(
+                if (executable() == null) fetchProgram();
+                if (executable() == null || !downloads.fetchNow(modelLabel(), List.of(new Downloads.File(
                         URI.create(MODELS + modelFile.getFileName()), modelFile)))) {
                     return;
                 }
@@ -106,6 +92,21 @@ public final class GpuWhisper implements AutoCloseable {
         }, "hermes-gpu-whisper-install");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    /** Fetches and unpacks the program; why that failed is said by the downloads. */
+    private void fetchProgram() throws Exception {
+        try (MachineLock turn = downloads.turn(programLabel(), programs)) {
+            if (executable() != null) return;
+            Path archive = programs.resolve(ARCHIVE);
+            if (!downloads.fetchNow(programLabel(), List.of(new Downloads.File(
+                    URI.create(RELEASES + BUILD + "/" + ARCHIVE), archive)))) {
+                return;
+            }
+            if (ARCHIVE_SHA256.equals(sha256(archive))) unpack(archive, programs);
+            else downloads.fail(programLabel(), "Prüfsumme stimmt nicht, Datei verworfen");
+            Files.deleteIfExists(archive);
+        }
     }
 
     /** True once program and model are on the machine; the server is started on first use if it is not running. */
