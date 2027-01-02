@@ -24,6 +24,7 @@ class NeuralVoiceTest {
         assertFalse(voice.installed());
         assertFalse(voice.ready());
         assertTrue(voice.describe().contains("nicht installiert"));
+        assertTrue(voice.describe().contains("experimentell"));
 
         Files.createDirectories(home.resolve("venv/Scripts"));
         Files.writeString(home.resolve("venv/Scripts/python.exe"), "x");

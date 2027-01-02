@@ -19,6 +19,9 @@ import java.util.List;
  * that Hermes starts on a loopback port and that keeps the model loaded. The Python environment lives in
  * {@code ~/.hermes/tts} and is set up by {@code tools/install-chatterbox.ps1}; without it this voice is simply not
  * there and Hermes speaks with its built-in one.
+ *
+ * <p><b>Experimental:</b> no program offers this voice to its user, it speaks only where {@code VOICE_ENGINE} names
+ * it, and it may be removed again.</p>
  */
 public final class NeuralVoice implements AutoCloseable {
     private static final String SCRIPT = "chatterbox_server.py";
@@ -92,8 +95,8 @@ public final class NeuralVoice implements AutoCloseable {
 
     /** One line for the status tool. */
     public String describe() {
-        if (!installed()) return "Chatterbox ist nicht installiert (tools\\install-chatterbox.ps1)";
-        return "Chatterbox Multilingual auf der Grafikkarte"
+        if (!installed()) return "Chatterbox (experimentell) ist nicht installiert (tools\\install-chatterbox.ps1)";
+        return "Chatterbox Multilingual (experimentell) auf der Grafikkarte"
                 + (reference() == null ? ", eigene Stimme des Modells" : ", Stimme nach " + reference().getFileName())
                 + (ready() ? "" : ", wird gerade geladen")
                 + (problem == null ? "" : "; letzter Fehler: " + problem);
