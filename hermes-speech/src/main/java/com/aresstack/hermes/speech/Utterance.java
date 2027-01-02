@@ -2,7 +2,6 @@ package com.aresstack.hermes.speech;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -116,24 +115,12 @@ final class Utterance {
         }, "hermes-generator-stream");
         playing.setDaemon(true);
         playing.start();
-        int spoken = 0;
+        int[] spoken = {0};
         try {
-            StringBuilder waiting = new StringBuilder();
-            char[] chunk = new char[512];
-            int read;
-            while (failure.get() == null && Loudspeaker.stops() == stops && (read = arriving.read(chunk)) >= 0) {
-                waiting.append(chunk, 0, read);
-                for (String sentence : Voice.complete(waiting)) {
-                    computed.add(new Piece(sentence, ahead.submit(() -> sound.of(sentence))));
-                    spoken++;
-                }
-            }
-            if (Loudspeaker.stops() != stops) waiting.setLength(0);
-            List<String> rest = Voice.sentences(waiting.toString());
-            for (String sentence : rest) {
+            Arriving.sentences(arriving, () -> failure.get() == null && Loudspeaker.stops() == stops, sentence -> {
                 computed.add(new Piece(sentence, ahead.submit(() -> sound.of(sentence))));
-                spoken++;
-            }
+                spoken[0]++;
+            });
         } catch (IOException brokenOff) {
             // The writer went away, e.g. because its user hung up: not one more word.
             computed.clear();
@@ -146,8 +133,8 @@ final class Utterance {
         }
         if (failure.get() != null) throw failure.get();
         if (Loudspeaker.stops() != stops) return "Unterbrochen nach " + Ear.seconds((System.nanoTime() - started) / 1e9);
-        if (spoken == 0) throw new IllegalArgumentException("Kein Text zum Sprechen.");
-        return String.format(Locale.ROOT, "Gesprochen: %d %s, %.1f s", spoken, spoken == 1 ? "Satz" : "Sätze",
+        if (spoken[0] == 0) throw new IllegalArgumentException("Kein Text zum Sprechen.");
+        return String.format(Locale.ROOT, "Gesprochen: %d %s, %.1f s", spoken[0], spoken[0] == 1 ? "Satz" : "Sätze",
                 (System.nanoTime() - started) / 1e9);
     }
 }

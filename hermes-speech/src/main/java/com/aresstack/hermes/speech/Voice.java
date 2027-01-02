@@ -216,23 +216,12 @@ public final class Voice implements AutoCloseable {
         }, "hermes-voice-stream");
         player.setDaemon(true);
         player.start();
-        int spoken = 0;
+        int[] spoken = {0};
         try {
-            StringBuilder waiting = new StringBuilder();
-            char[] chunk = new char[512];
-            int read;
-            while (failure.get() == null && Loudspeaker.stops() == stops && (read = arriving.read(chunk)) >= 0) {
-                waiting.append(chunk, 0, read);
-                for (String sentence : complete(waiting)) {
-                    computed.add(new Piece(sentence, ahead.submit(() -> wav(spelled(sentence), stillLifelike, note))));
-                    spoken++;
-                }
-            }
-            if (Loudspeaker.stops() != stops) waiting.setLength(0);
-            for (String sentence : sentences(waiting.toString())) {
+            Arriving.sentences(arriving, () -> failure.get() == null && Loudspeaker.stops() == stops, sentence -> {
                 computed.add(new Piece(sentence, ahead.submit(() -> wav(spelled(sentence), stillLifelike, note))));
-                spoken++;
-            }
+                spoken[0]++;
+            });
         } catch (java.io.IOException brokenOff) {
             // The writer went away, e.g. because its user hung up: not one more word.
             computed.clear();
@@ -245,9 +234,9 @@ public final class Voice implements AutoCloseable {
         }
         if (failure.get() != null) throw failure.get();
         if (Loudspeaker.stops() != stops) return "Unterbrochen nach " + Ear.seconds((System.nanoTime() - started) / 1e9);
-        if (spoken == 0) throw new IllegalArgumentException("Kein Text zum Sprechen.");
-        return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s%s", spoken,
-                spoken == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note[0]);
+        if (spoken[0] == 0) throw new IllegalArgumentException("Kein Text zum Sprechen.");
+        return String.format(java.util.Locale.ROOT, "Gesprochen: %d %s, %.1f s%s", spoken[0],
+                spoken[0] == 1 ? "Satz" : "Sätze", (System.nanoTime() - started) / 1e9, note[0]);
     }
 
     private String spelled(String sentence) {
